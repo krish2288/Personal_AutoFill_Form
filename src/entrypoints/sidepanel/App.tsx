@@ -6,6 +6,11 @@ import {
   type ConnectionStatus,
   type LaunchDiagnostic,
 } from '../../shared/messages';
+import {
+  SESSION_AUTH_CHANGED_KEY,
+  SESSION_CONNECTION_CHANGED_KEY,
+  type SessionChangeSignal,
+} from '../../shared/storage';
 import { useThemeMode } from '../../shared/theme';
 
 function getToneAndLabel(status: ConnectionStatus): { tone: Tone; label: string } {
@@ -35,6 +40,21 @@ export function App() {
   const [checking, setChecking] = useState(false);
   const checkOwner = useRef(0);
   const requestSeqRef = useRef(0);
+  const windowIdRef = useRef<number | null>(null);
+  const activeTabIdRef = useRef<number | null>(null);
+
+  const resolveOwningWindowId = useCallback(async (): Promise<number | null> => {
+    try {
+      const currentWindow = await browser.windows.getCurrent();
+      if (typeof currentWindow?.id === 'number' && Number.isInteger(currentWindow.id) && currentWindow.id >= 0) {
+        windowIdRef.current = currentWindow.id;
+        return currentWindow.id;
+      }
+    } catch {
+      // Fall through to fail-closed error status below.
+    }
+    return null;
+  }, []);
 
   const fetchTabStatus = useCallback(async (): Promise<{
     seq: number;
@@ -42,8 +62,24 @@ export function App() {
     launchDiagnostic?: LaunchDiagnostic | null;
   }> => {
     const seq = ++requestSeqRef.current;
+    const windowId = await resolveOwningWindowId();
+    if (windowId === null) {
+      return {
+        seq,
+        status: {
+          state: 'error',
+          reasonCode: 'NO_ACTIVE_TAB',
+          message:
+            'Unable to determine the Side Panel browser window. Focus a standard browser window and click Refresh Status.',
+        },
+      };
+    }
+
     try {
-      const raw = await browser.runtime.sendMessage({ type: 'PAFA_GET_TAB_STATUS' });
+      const raw = await browser.runtime.sendMessage({
+        type: 'PAFA_GET_TAB_STATUS',
+        windowId,
+      });
       const parsed = ServiceWorkerResponseSchema.safeParse(raw);
       if (parsed.success && parsed.data.ok && parsed.data.status) {
         return {
@@ -80,74 +116,174 @@ export function App() {
         },
       };
     }
-  }, []);
+  }, [resolveOwningWindowId]);
 
-  const refreshStatus = useCallback(async () => {
-    const result = await fetchTabStatus();
-    if (result.seq === requestSeqRef.current) {
+  const applyFetchedStatus = useCallback(
+    (result: { seq: number; status: ConnectionStatus; launchDiagnostic?: LaunchDiagnostic | null }) => {
+      if (result.seq !== requestSeqRef.current) {
+        return;
+      }
+      activeTabIdRef.current = typeof result.status.tabId === 'number' ? result.status.tabId : null;
       setStatus(result.status);
       if (result.launchDiagnostic !== undefined) {
         setLaunchDiagnostic(result.launchDiagnostic);
       }
-    }
-  }, [fetchTabStatus]);
+    },
+    [],
+  );
+
+  const refreshStatus = useCallback(async () => {
+    const result = await fetchTabStatus();
+    applyFetchedStatus(result);
+  }, [applyFetchedStatus, fetchTabStatus]);
 
   useEffect(() => {
     let active = true;
-    void fetchTabStatus().then((result) => {
-      if (active && result.seq === requestSeqRef.current) {
-        setStatus(result.status);
-        if (result.launchDiagnostic !== undefined) {
-          setLaunchDiagnostic(result.launchDiagnostic);
-        }
-      }
-    });
-
     const refresh = () => {
       void fetchTabStatus().then((result) => {
-        if (active && result.seq === requestSeqRef.current) {
-          setStatus(result.status);
-          if (result.launchDiagnostic !== undefined) setLaunchDiagnostic(result.launchDiagnostic);
+        if (active) {
+          applyFetchedStatus(result);
         }
       });
     };
-    const onTabChange = () => {
+
+    refresh();
+
+    const onTabActivated = (activeInfo: { tabId: number; windowId: number }) => {
+      if (windowIdRef.current !== null && activeInfo.windowId !== windowIdRef.current) {
+        return;
+      }
+      activeTabIdRef.current = activeInfo.tabId;
       ++checkOwner.current;
       setChecking(false);
       refresh();
     };
-    const onUpdate = (_id: number, change: { status?: string; url?: string }) => {
-      if (change.status === 'loading' || change.url) onTabChange();
+
+    const onTabRemoved = (
+      tabId: number,
+      removeInfo: { windowId: number; isWindowClosing: boolean },
+    ) => {
+      if (windowIdRef.current !== null && removeInfo?.windowId !== windowIdRef.current) {
+        return;
+      }
+      if (activeTabIdRef.current !== null && tabId !== activeTabIdRef.current) {
+        return;
+      }
+      activeTabIdRef.current = null;
+      ++checkOwner.current;
+      setChecking(false);
+      refresh();
     };
-    const onStorage = (changes: Record<string, unknown>, area: string) => {
-      if (area === 'session' && ('pafa_connection_changed' in changes || 'pafa_session_launch_diagnostic' in changes)) refresh();
+
+    const onTabUpdated = (
+      tabId: number,
+      change: { status?: string; url?: string },
+      tab?: { windowId?: number; active?: boolean },
+    ) => {
+      if (
+        typeof tab?.windowId === 'number' &&
+        windowIdRef.current !== null &&
+        tab.windowId !== windowIdRef.current
+      ) {
+        return;
+      }
+      if (
+        (tab?.active === false || activeTabIdRef.current !== null) &&
+        activeTabIdRef.current !== tabId
+      ) {
+        return;
+      }
+      if (change.status === 'loading' || Boolean(change.url)) {
+        ++checkOwner.current;
+        setChecking(false);
+        refresh();
+      }
     };
-    browser.tabs.onActivated.addListener(onTabChange);
-    browser.tabs.onRemoved.addListener(onTabChange);
-    browser.tabs.onUpdated.addListener(onUpdate);
+
+    const signalMatchesWindow = (rawSignal: unknown): boolean => {
+      if (!rawSignal || typeof rawSignal !== 'object') {
+        return true;
+      }
+      const signal = rawSignal as Partial<SessionChangeSignal>;
+      if (
+        typeof signal.windowId === 'number' &&
+        windowIdRef.current !== null &&
+        signal.windowId !== windowIdRef.current
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const onStorage = (changes: Record<string, { newValue?: unknown }>, area: string) => {
+      if (area !== 'session') {
+        return;
+      }
+      if (SESSION_AUTH_CHANGED_KEY in changes) {
+        if (!signalMatchesWindow(changes[SESSION_AUTH_CHANGED_KEY]?.newValue)) {
+          return;
+        }
+        ++checkOwner.current;
+        setChecking(false);
+        refresh();
+        return;
+      }
+      if (SESSION_CONNECTION_CHANGED_KEY in changes) {
+        if (!signalMatchesWindow(changes[SESSION_CONNECTION_CHANGED_KEY]?.newValue)) {
+          return;
+        }
+        refresh();
+        return;
+      }
+      if ('pafa_session_launch_diagnostic' in changes) {
+        refresh();
+      }
+    };
+
+    browser.tabs.onActivated.addListener(onTabActivated);
+    browser.tabs.onRemoved.addListener(onTabRemoved);
+    browser.tabs.onUpdated.addListener(onTabUpdated);
     browser.storage.onChanged.addListener(onStorage);
     return () => {
       active = false;
       checkOwner.current = checkOwner.current + 1;
       requestSeqRef.current = requestSeqRef.current + 1;
-      browser.tabs.onActivated.removeListener(onTabChange);
-      browser.tabs.onRemoved.removeListener(onTabChange);
-      browser.tabs.onUpdated.removeListener(onUpdate);
+      browser.tabs.onActivated.removeListener(onTabActivated);
+      browser.tabs.onRemoved.removeListener(onTabRemoved);
+      browser.tabs.onUpdated.removeListener(onTabUpdated);
       browser.storage.onChanged.removeListener(onStorage);
     };
-  }, [fetchTabStatus]);
+  }, [applyFetchedStatus, fetchTabStatus]);
 
   const handleCheckConnection = async (): Promise<void> => {
     const seq = ++requestSeqRef.current;
     const owner = ++checkOwner.current;
     setChecking(true);
     try {
-      const raw = await browser.runtime.sendMessage({ type: 'PAFA_CHECK_TAB_CONNECTION' });
+      const windowId = await resolveOwningWindowId();
+      if (windowId === null) {
+        if (seq === requestSeqRef.current) {
+          setStatus({
+            state: 'error',
+            reasonCode: 'NO_ACTIVE_TAB',
+            message:
+              'Unable to determine the Side Panel browser window. Focus a standard browser window and click Refresh Status.',
+          });
+        }
+        return;
+      }
+
+      const raw = await browser.runtime.sendMessage({
+        type: 'PAFA_CHECK_TAB_CONNECTION',
+        windowId,
+      });
       if (seq !== requestSeqRef.current) {
         return;
       }
       const parsed = ServiceWorkerResponseSchema.safeParse(raw);
       if (parsed.success && parsed.data.ok && parsed.data.status) {
+        activeTabIdRef.current =
+          typeof parsed.data.status.tabId === 'number' ? parsed.data.status.tabId : null;
         setStatus(parsed.data.status);
       } else if (parsed.success && !parsed.data.ok) {
         setStatus({

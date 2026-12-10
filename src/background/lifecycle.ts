@@ -1,4 +1,4 @@
-import { invalidateTab } from './connections';
+import { clearNonConnectedResult, invalidateTab } from './connections';
 import { browser } from 'wxt/browser';
 import { toErrorMessage } from '../shared/errors';
 import type { LaunchDiagnostic } from '../shared/messages';
@@ -8,6 +8,7 @@ import {
   clearLaunchDiagnostic,
   ensureTrustedStorageAccessLevels,
   getAuthorizedTab,
+  publishAuthorizationChangedSignal,
   recordAuthorizedTab,
   saveLaunchDiagnostic,
 } from '../shared/storage';
@@ -18,8 +19,8 @@ export interface ActionClickOutcome {
 }
 
 /**
- * OD-002 + CX-P1-06: Initiates sidePanel.open synchronously during the browser user gesture
- * while recording temporary activeTab authorization or sanitized launch failure diagnostics.
+ * OD-002 + CX-P1-06 + CX-P1-09: Initiates sidePanel.open synchronously during the browser user gesture
+ * while recording temporary activeTab authorization hints and notifying any open Side Panel instance.
  */
 export async function handleActionClicked(
   tab: Partial<Pick<globalThis.Browser.tabs.Tab, 'id' | 'windowId' | 'url'>>,
@@ -60,15 +61,28 @@ export async function handleActionClicked(
     const isolation = await ensureTrustedStorageAccessLevels();
     if (isolation.state === 'enforced') {
       await clearLaunchDiagnostic();
-      if (typeof tab.id === 'number') {
-        const scriptability = evaluateUrlScriptability(tab.url);
-        if (scriptability.scriptable && scriptability.origin) {
-          await recordAuthorizedTab({
-            tabId: tab.id,
-            origin: scriptability.origin,
-            grantedAt: Date.now(),
-          });
+      const targetTabId = typeof tab.id === 'number' ? tab.id : undefined;
+      const targetWindowId = typeof tab.windowId === 'number' ? tab.windowId : undefined;
+      if (targetTabId !== undefined) {
+        clearNonConnectedResult(targetTabId);
+        if (tab.url) {
+          const scriptability = evaluateUrlScriptability(tab.url);
+          if (scriptability.scriptable && scriptability.origin) {
+            await recordAuthorizedTab({
+              tabId: targetTabId,
+              origin: scriptability.origin,
+              windowId: targetWindowId,
+              grantedAt: Date.now(),
+            });
+          } else {
+            await clearAuthorizedTab(targetTabId, { notify: true, windowId: targetWindowId });
+          }
+        } else {
+          // URL may be temporarily absent even when toolbar gesture ran; notify Side Panel cleanly
+          await publishAuthorizationChangedSignal({ tabId: targetTabId, windowId: targetWindowId });
         }
+      } else {
+        await publishAuthorizationChangedSignal({ windowId: targetWindowId });
       }
     }
   } catch (err) {

@@ -126,11 +126,15 @@ export const TrustedUiRequestSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('PAFA_GET_TAB_STATUS'),
+      windowId: z.number().int().nonnegative().optional(),
+      tabId: z.number().int().nonnegative().optional(),
     })
     .strict(),
   z
     .object({
       type: z.literal('PAFA_CHECK_TAB_CONNECTION'),
+      windowId: z.number().int().nonnegative().optional(),
+      tabId: z.number().int().nonnegative().optional(),
     })
     .strict(),
   z

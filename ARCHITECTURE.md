@@ -48,11 +48,15 @@
 
 ## 3. Component Boundaries & Data Flow
 
-### Phase 1.2 connection lifecycle
+### Phase 1.2–1.3 connection and authorization lifecycle
 
-The Side Panel requests an explicit check. The worker verifies the UI role and storage readiness. In `src/background/connections.ts` it assigns a monotonically ordered request owner, targets frame 0 in the isolated world and validates Chrome's returned document ID and the bounded page report. A second call targets that document ID to check liveness. The worker synchronously checks the current owner and deadline and publishes in RAM. Navigation and closure invalidate ownership before asynchronous cleanup. A new worker starts idle. The registry retains at most 64 tab entries and 64 preparations.
+In `handleActionClicked()`, the worker preserves the user gesture by calling `browser.sidePanel.open(openTarget)` synchronously before any `await`, clears prior non-connected cached results (`clearNonConnectedResult`), and writes session hint updates (`pafa_session_authorized_tabs` and `pafa_authorization_changed`) without `runtime.sendMessage` broadcasts.
 
-The browser binds results to the initiating scripting call. The extension accepts no content-script ACK, ping or worker-privilege claim. Extension ID alone cannot distinguish extension contexts. Only allowlisted UI pages can issue role-authorized requests. The panel refreshes from browser tab events and trusted session storage change hints. Hints never carry authoritative status. The panel tracks busy ownership separately from status request order. See [ADR-012](DECISIONS.md#adr-012).
+Each Side Panel resolves its owning window with `browser.windows.getCurrent()`, fails safely if the window cannot be identified, includes `windowId` in `PAFA_GET_TAB_STATUS` and `PAFA_CHECK_TAB_CONNECTION`, and filters `tabs.onActivated`, `tabs.onRemoved`, `tabs.onUpdated`, and `storage.onChanged` events by `windowId` and active `tabId`. In `src/background/connections.ts`, `resolveTab()` enforces window ownership (`tab.windowId === windowId` or `{ active: true, windowId }`) without cross-window fallback.
+
+Passive `computeTabStatus()` never injects scripts automatically; `pafa_session_authorized_tabs` serves only as a UI/lifecycle hint when `tab.url` is temporarily unavailable. Explicit `runConnectionCheck()` assigns a monotonically ordered request owner, invokes `browser.scripting.executeScript` in frame 0's isolated world without prematurely failing on absent `tab.url`, classifies Chrome enforcement errors (`needs_gesture`, `RESTRICTED_URL`, `NAVIGATION_INTERRUPTED`, `INJECTION_FAILED`), clears stale authorization hints when permission is denied or restricted, validates Chrome's returned `documentId` and bounded page report, and confirms liveness against `tabId`, `windowId`, and `documentId` before publishing in RAM. Navigation and closure invalidate ownership before asynchronous cleanup. A new worker starts idle. The registry retains at most 64 tab entries and 64 preparations.
+
+The browser binds results to the initiating scripting call. The extension accepts no content-script ACK, ping, or worker-privilege claim. Extension ID alone cannot distinguish extension contexts. Only allowlisted UI pages can issue role-authorized requests. Session storage change hints never override Chrome permission enforcement. The panel tracks busy ownership separately from status request order. See [ADR-012](DECISIONS.md#adr-012).
 
 ```
 +-----------------------------------------------------------------------+

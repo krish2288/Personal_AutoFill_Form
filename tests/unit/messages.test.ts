@@ -25,15 +25,48 @@ describe('message schemas', () => {
       type: 'PAFA_OPEN_DASHBOARD',
       route: 'answer-bank',
     });
-    expect(TrustedUiRequestSchema.parse({ type: 'PAFA_SET_THEME', mode: 'dark' })).toEqual({
+    expect(
+      TrustedUiRequestSchema.parse({ type: 'PAFA_SET_THEME', mode: 'dark' }),
+    ).toEqual({
       type: 'PAFA_SET_THEME',
       mode: 'dark',
+    });
+    expect(
+      TrustedUiRequestSchema.parse({ type: 'PAFA_GET_TAB_STATUS', windowId: 7, tabId: 42 }),
+    ).toEqual({
+      type: 'PAFA_GET_TAB_STATUS',
+      windowId: 7,
+      tabId: 42,
+    });
+    expect(
+      TrustedUiRequestSchema.parse({ type: 'PAFA_CHECK_TAB_CONNECTION', windowId: 3 }),
+    ).toEqual({
+      type: 'PAFA_CHECK_TAB_CONNECTION',
+      windowId: 3,
     });
   });
 
   it('rejects malformed, unallowlisted routes, or extra keys on trusted UI requests', () => {
     expect(TrustedUiRequestSchema.safeParse(null).success).toBe(false);
     expect(TrustedUiRequestSchema.safeParse({ type: 'PAFA_FILL_ALL' }).success).toBe(false);
+    expect(
+      TrustedUiRequestSchema.safeParse({
+        type: 'PAFA_GET_TAB_STATUS',
+        windowId: -1,
+      }).success,
+    ).toBe(false);
+    expect(
+      TrustedUiRequestSchema.safeParse({
+        type: 'PAFA_CHECK_TAB_CONNECTION',
+        windowId: '1',
+      }).success,
+    ).toBe(false);
+    expect(
+      TrustedUiRequestSchema.safeParse({
+        type: 'PAFA_CHECK_TAB_CONNECTION',
+        tabId: 1.5,
+      }).success,
+    ).toBe(false);
     expect(
       TrustedUiRequestSchema.safeParse({
         type: 'PAFA_OPEN_DASHBOARD',

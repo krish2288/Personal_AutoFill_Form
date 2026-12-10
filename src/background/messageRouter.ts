@@ -21,6 +21,7 @@ import {
   getThemePreference,
   isTrustedStorageAccessApplied,
   ProtectedStorageUnavailableError,
+  publishConnectionChangedSignal,
   setThemePreference,
 } from '../shared/storage';
 
@@ -91,9 +92,17 @@ export async function handleRuntimeMessage(
 
   if (uiRequest.type === 'PAFA_CHECK_TAB_CONNECTION') {
     try {
-      const status = await runConnectionCheck();
+      const status = await runConnectionCheck({
+        windowId: uiRequest.windowId,
+        tabId: uiRequest.tabId,
+      });
       // A change hint only. The authoritative status never crosses an async storage write.
-      if (isTrustedStorageAccessApplied()) void browser.storage.session.set({ pafa_connection_changed: crypto.randomUUID() }).catch(() => undefined);
+      if (isTrustedStorageAccessApplied()) {
+        void publishConnectionChangedSignal({
+          tabId: 'tabId' in status ? status.tabId : uiRequest.tabId,
+          windowId: uiRequest.windowId,
+        }).catch(() => undefined);
+      }
       return { ok: true, status };
     } catch (err) {
       if (err instanceof ProtectedStorageUnavailableError) return storageIsolationFailureResponse(err.isolationStatus);
@@ -116,7 +125,10 @@ export async function handleRuntimeMessage(
   try {
     switch (uiRequest.type) {
       case 'PAFA_GET_TAB_STATUS': {
-        const status = await computeTabStatus();
+        const status = await computeTabStatus({
+          windowId: uiRequest.windowId,
+          tabId: uiRequest.tabId,
+        });
         const launchDiagnostic = await getLaunchDiagnostic();
         return { ok: true, status, launchDiagnostic };
       }

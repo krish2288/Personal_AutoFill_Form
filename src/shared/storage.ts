@@ -9,13 +9,22 @@ import {
 
 const THEME_STORAGE_KEY = 'pafa_ui_theme_mode';
 const SESSION_AUTHORIZED_TABS_KEY = 'pafa_session_authorized_tabs';
-const SESSION_LAUNCH_DIAGNOSTIC_KEY = 'pafa_session_launch_diagnostic';
+export const SESSION_AUTH_CHANGED_KEY = 'pafa_authorization_changed';
+export const SESSION_CONNECTION_CHANGED_KEY = 'pafa_connection_changed';
+export const SESSION_LAUNCH_DIAGNOSTIC_KEY = 'pafa_session_launch_diagnostic';
 
 
 export interface AuthorizedTabRecord {
   tabId: number;
   origin: string;
+  windowId?: number;
   grantedAt: number;
+}
+
+export interface SessionChangeSignal {
+  tabId?: number;
+  windowId?: number;
+  eventId: string;
 }
 
 export class ProtectedStorageUnavailableError extends Error {
@@ -177,7 +186,44 @@ export async function recordAuthorizedTab(record: AuthorizedTabRecord): Promise<
   await withSessionMutex(async () => {
     const existing = await getAuthorizedTabsMapRaw();
     existing[String(record.tabId)] = record;
-    await browser.storage.session.set({ [SESSION_AUTHORIZED_TABS_KEY]: existing });
+    await browser.storage.session.set({
+      [SESSION_AUTHORIZED_TABS_KEY]: existing,
+      [SESSION_AUTH_CHANGED_KEY]: {
+        tabId: record.tabId,
+        windowId: record.windowId,
+        eventId: crypto.randomUUID(),
+      } satisfies SessionChangeSignal,
+    });
+  });
+}
+
+export async function publishAuthorizationChangedSignal(
+  target?: Pick<SessionChangeSignal, 'tabId' | 'windowId'>,
+): Promise<void> {
+  await assertProtectedStorageReady();
+  await withSessionMutex(async () => {
+    await browser.storage.session.set({
+      [SESSION_AUTH_CHANGED_KEY]: {
+        tabId: target?.tabId,
+        windowId: target?.windowId,
+        eventId: crypto.randomUUID(),
+      } satisfies SessionChangeSignal,
+    });
+  });
+}
+
+export async function publishConnectionChangedSignal(
+  target?: Pick<SessionChangeSignal, 'tabId' | 'windowId'>,
+): Promise<void> {
+  await assertProtectedStorageReady();
+  await withSessionMutex(async () => {
+    await browser.storage.session.set({
+      [SESSION_CONNECTION_CHANGED_KEY]: {
+        tabId: target?.tabId,
+        windowId: target?.windowId,
+        eventId: crypto.randomUUID(),
+      } satisfies SessionChangeSignal,
+    });
   });
 }
 
@@ -187,13 +233,34 @@ export async function getAuthorizedTab(tabId: number): Promise<AuthorizedTabReco
   return existing[String(tabId)] ?? null;
 }
 
-export async function clearAuthorizedTab(tabId: number): Promise<void> {
+export async function clearAuthorizedTab(
+  tabId: number,
+  options?: { notify?: boolean; windowId?: number },
+): Promise<void> {
   await assertProtectedStorageReady();
   await withSessionMutex(async () => {
     const existing = await getAuthorizedTabsMapRaw();
     if (String(tabId) in existing) {
       delete existing[String(tabId)];
-      await browser.storage.session.set({ [SESSION_AUTHORIZED_TABS_KEY]: existing });
+      const payload: Record<string, unknown> = {
+        [SESSION_AUTHORIZED_TABS_KEY]: existing,
+      };
+      if (options?.notify) {
+        payload[SESSION_AUTH_CHANGED_KEY] = {
+          tabId,
+          windowId: options.windowId,
+          eventId: crypto.randomUUID(),
+        } satisfies SessionChangeSignal;
+      }
+      await browser.storage.session.set(payload);
+    } else if (options?.notify) {
+      await browser.storage.session.set({
+        [SESSION_AUTH_CHANGED_KEY]: {
+          tabId,
+          windowId: options.windowId,
+          eventId: crypto.randomUUID(),
+        } satisfies SessionChangeSignal,
+      });
     }
   });
 }

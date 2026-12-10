@@ -1,11 +1,11 @@
 # PROGRESS.md — PAFA Current Project State
 
-**Current phase:** Phase 1.2 repairs implemented and regression-tested.
-**Next gate:** Independent Antigravity retest and manual retail Chrome/Edge smoke verification, followed by Project Owner approval for Phase 2.
+**Current phase:** Phase 1.3 production authorization repairs (`CX-P1-09`–`CX-P1-11`) implemented and regression-tested locally.
+**Next gate:** Manual retail Chrome/Edge native toolbar smoke verification and independent review, followed by Project Owner approval for Phase 2.
 
-- [x] Repaired operation ordering, navigation/timeout handling, sender boundaries, launch diagnostics and Side Panel busy state. Updated vault specification only.
-- [x] Passed 41 unit tests, 5 packaged-extension E2E tests, typecheck, lint and both production builds.
-- [ ] Antigravity retest the [Phase 1.2 handover](docs/reviews/PHASE_1_2_CODEX_REPAIR.md), including the delayed-final-validation and tab-switch cases.
+- [x] Repaired toolbar-to-Side-Panel authorization sync (`CX-P1-09`), strict owning `windowId`/`tabId` resolution and listener filtering (`CX-P1-10`), and real Chrome `executeScript` permission detection when `tab.url` is temporarily absent (`CX-P1-11`).
+- [x] Passed `typecheck`, `lint`, **50/50** unit tests across 7 suites, Chrome & Edge MV3 production builds (`462.40 kB` each), and **7/7** Playwright E2E tests in isolated Chromium.
+- [ ] Perform manual retail Chrome/Edge native toolbar smoke check per [PHASE_1_3_AUTHORIZATION_REPAIR.md](docs/reviews/PHASE_1_3_AUTHORIZATION_REPAIR.md) and complete independent verification before Phase 2.
 
 ---
 

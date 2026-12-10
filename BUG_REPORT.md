@@ -1,6 +1,16 @@
 # BUG_REPORT.md — PAFA Defect Ledger & Platform Hazards
 
-**Status:** Phase 1.2 repairs passed local regression verification. Antigravity retest and retail smoke verification are pending.
+**Status:** Phase 1.3 production authorization repairs (`CX-P1-09`–`CX-P1-11`) implemented and regression-tested locally. Native retail Chrome/Edge toolbar smoke verification and independent review remain required before Phase 2.
+
+## Phase 1.3 Authorization Repair Summary
+
+| ID | Severity | Symptom | Root Cause | Repair Status |
+|---|---|---|---|---|
+| **CX-P1-09** | High | Already-open Side Panel remained stuck showing `"Authorization Required — Click the PAFA toolbar icon on this tab and retry."` even after clicking the toolbar action. | `handleActionClicked()` only updated `pafa_session_authorized_tabs` without firing `pafa_authorization_changed` or clearing prior cached non-connected results (`needs_gesture`), and `sidepanel/App.tsx` did not subscribe to authorization change hints. | **FIXED — PENDING MANUAL RETAIL & INDEPENDENT VERIFICATION** |
+| **CX-P1-10** | Medium | Side Panel tab status and checks could target the wrong browser window or be disrupted by background/other-window tab events. | Side Panel omitted `windowId`, `resolveTab` fell back to `{ active: true, currentWindow: true }` / cross-window queries, and panel `tabs.*` / `storage.onChanged` listeners ran unfiltered across windows. Also caught a pre-`tabs.set` ownership bug where cross-window `NO_ACTIVE_TAB` rejections were overwritten as `OPERATION_SUPERSEDED`. | **FIXED — PENDING MANUAL RETAIL & INDEPENDENT VERIFICATION** |
+| **CX-P1-11** | High | Valid `activeTab` grants could be falsely blocked as `Authorization Required` when `tab.url` was temporarily omitted, while `computeTabStatus` / `runConnectionCheck` ignored authorization hints vs Chrome `executeScript` enforcement. | `connections.ts` gated `runConnectionCheck()` on `tab.url` visibility rather than invoking Chrome's `browser.scripting.executeScript` enforcement, and `!tab.url` passive status returned stale `hint` after clearing it on failed `live()`. Now hints are advisory-only, missing `tab.url` passes to `executeScript`, and Chrome permission/restricted errors clear stale hints cleanly. | **FIXED — PENDING MANUAL RETAIL & INDEPENDENT VERIFICATION** |
+
+See [PHASE_1_3_AUTHORIZATION_REPAIR.md](docs/reviews/PHASE_1_3_AUTHORIZATION_REPAIR.md) for full root causes, files modified, regression coverage, and manual smoke-test instructions.
 
 ## Phase 1.2 disposition
 

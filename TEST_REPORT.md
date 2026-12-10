@@ -1,6 +1,21 @@
 # TEST_REPORT.md — PAFA Testing Strategy & Execution Ledger
 
-**Current phase:** Phase 1.2. Independent and retail verification pending.
+**Current phase:** Phase 1.3 (Production Authorization Repair `CX-P1-09`–`CX-P1-11`). Local automated regression suite passed; manual retail toolbar smoke test and independent review remain required before Phase 2.
+
+## Phase 1.3 verification (Antigravity)
+
+| Command or check | Observed result |
+| --- | --- |
+| `npm.cmd run typecheck` | Passed (`wxt prepare && tsc --noEmit`, 0 errors). |
+| `npm.cmd run lint` | Passed (`eslint .`, 0 errors, 0 warnings). |
+| `npm.cmd run test:unit` | Passed **50/50** tests across **7 suites** in `2.34 s` (`permissions.test.ts` 3, `security.test.ts` 7, `storage.test.ts` 4, `messages.test.ts` 7, `lifecycle.test.ts` 5, `messageRouter.test.ts` 15, `authorization.test.ts` 9). |
+| `npm.cmd run build` | Passed (`wxt build` -> `.output/chrome-mv3`, `462.40 kB`, `999 ms`; manifest permissions `["activeTab","scripting","storage","sidePanel"]`, `minimum_chrome_version: "120"`, CSP `"script-src 'self'; object-src 'self';"`). |
+| `npm.cmd run build:edge` | Passed (`wxt build -b edge` -> `.output/edge-mv3`, `462.40 kB`, `1.019 s`; identical MV3 permissions and CSP). |
+| `npm.cmd run test:e2e` | Passed **7/7** tests in `17.6 s` (1 worker, isolated Chromium profiles). Tests 1–5 run on the unmodified `.output/chrome-mv3` build (`authorization.spec.ts` 2/2: simulated session `pafa_authorization_changed` sync on already-open Side Panel, stale hint clearing on missing real `activeTab`, strict multi-window `windowId`/`tabId` isolation; `extension.spec.ts` 3/3: manifest policy, Dashboard + axe-core, Side Panel + axe-core + malformed/cross-role rejection). Tests 6–7 (`extension.spec.ts`) use an ephemeral loopback host-permission test copy for full `executeScript` handshake, same-origin nav, and concurrency checks. |
+| Native retail Chrome/Edge toolbar `activeTab` grant & drawer | **MANUAL VERIFICATION REQUIRED** — Playwright cannot click native browser toolbar buttons, so Test 1 in `authorization.spec.ts` simulates session storage signals (`pafa_authorization_changed`) rather than genuine native `action.onClicked` granting `activeTab`. |
+| Chrome 120 baseline & natural ~30s idle SW suspension | **NOT TESTED** automatically. |
+
+See [PHASE_1_3_AUTHORIZATION_REPAIR.md](docs/reviews/PHASE_1_3_AUTHORIZATION_REPAIR.md) for detailed regression mapping and manual smoke instructions.
 
 ## Phase 1.2 verification by Codex
 
