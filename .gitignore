@@ -50,3 +50,16 @@ Desktop.ini
 .idea/
 *.swp
 *.swo
+
+# Internal project planning, multi-agent workflow & review docs (kept locally only)
+/AGENTS.md
+/ARCHITECTURE.md
+/BUG_REPORT.md
+/DECISIONS.md
+/PLAN.md
+/PROGRESS.md
+/REQUIREMENTS.md
+/RESEARCH.md
+/SECURITY.md
+/TEST_REPORT.md
+/docs/
