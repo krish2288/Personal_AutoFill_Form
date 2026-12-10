@@ -1,6 +1,6 @@
 # SECURITY.md — PAFA Security & Privacy Architecture
 
-**Status:** Phase 1.1 Hardened Baseline + Refined Phase 2 Vault Specification (2026-12-10)  
+**Status:** Phase 1.2 Hardened Baseline + Refined Phase 2 Vault Specification (2026-12-10)
 **Security Posture:** Local-first, zero-telemetry, fail-closed storage isolation, and defense-in-depth across untrusted web renderers
 
 ---
@@ -52,10 +52,11 @@
 - **Cipher & Tag:** All encrypted IndexedDB records and backup payloads use `AES-256-GCM` with `tagLength: 128`.
 - **IV Generation & Uniqueness Requirements:**
   - Every `encrypt()` call MUST generate a fresh **96-bit (12-byte) IV** via `crypto.getRandomValues(new Uint8Array(12))` stored alongside the envelope (`ivB64`).
-  - Reusing an `(key, iv)` pair is strictly forbidden. Track a monotonic `recordWriteCounter` in vault metadata; if a single DEK approaches NIST SP 800-38D random-IV birthday bounds (conservatively capped well below $2^{32}$ writes, e.g., triggering DEK rotation prompt/auto-rotation on bulk restore/migration), rotate `dekId` cleanly.
+  - The maximum lifetime budget is 1,048,576 encryption invocations per DEK across records, retries and migration. Before encryption, reserve a counter increment and a unique random IV in a short, committed IndexedDB transaction keyed by (dekId, IV). Generate candidate IVs outside the transaction. On collision, reserve another candidate. Concurrent writers serialize on the key's metadata and reservation index. Never refund failed, aborted or abandoned work or recycle a reservation after a crash. A counter limits random-collision probability but does not establish uniqueness by itself.
+  - At the cap, refuse further reservations and stage rotation to a fresh random DEK, ID and independent budget. Retain the old reservation history while the key can encrypt. Restores must encrypt under a newly allocated DEK. An independently cloned or rolled-back browser profile can fork local accounting, outside the local database's guarantees. Each KEK uses a fresh salt for one wrap operation. Retrying a wrap requires a new salt and KEK.
 - **Authenticated Record Envelope & Binding (AAD):**
   - Envelope schema: `{ envelopeVersion: 1, alg: 'AES-256-GCM', dekId, keyVersion, storeName, recordId, recordSchemaVersion, ivB64, ciphertextAndTagB64 }`.
-  - Every record encryption/decryption MUST pass canonical UTF-8 `additionalData`: `pafa:v1|${storeName}|${recordId}|${recordSchemaVersion}|${dekId}` so an attacker with write access to IndexedDB cannot swap ciphertexts across stores (e.g., moving an answer record into a profile slot), change `recordId`, or downgrade `recordSchemaVersion`.
+  - AAD is UTF-8 JSON encoding of a fixed-order array of typed fields: ["pafa", 1, vaultId, dekId, keyVersion, storeName, recordId, recordSchemaVersion]. Specify exact string and integer encodings and verify the expected destination store, record key and header versions independently of the envelope. Use a separate domain identifier for backup payloads.
 - **Vault Format Versioning:**
   - Root `vault_header` stores `vaultFormatVersion: 1`, `minCompatibleReaderVersion: 1`, `createdAt`, `updatedAt`, `kdf`, `wrappedDek`, and `migrationState: 'clean' | 'in_progress'`.
 
@@ -63,14 +64,15 @@
 - **Locked State (Default):** Only `vault_header` (public salt, KDF params, wrapped DEK) and encrypted record envelopes exist in IndexedDB. Zero plaintext DEK or KEK material exists anywhere on disk or in `chrome.storage.session`.
 - **Session-Key Lifetime & MV3 Storage Constraints:**
   - Because `chrome.storage.session` JSON-serializes values (`CryptoKey` objects cannot be JSON-serialized cleanly) and IndexedDB persists to disk, an unlocked session stores a session-scoped active DEK payload strictly inside **`chrome.storage.session`** (memory-only in browser RAM, never persisted to disk, locked via fail-closed `TRUSTED_CONTEXTS` check in `CX-P1-01`) paired with `{ unlockedAt, expiresAt, unlockEpoch }`—NEVER in `chrome.storage.local` or IndexedDB.
-  - Locking, browser shutdown, extension disable/reload, or TTL expiration immediately removes all session key material (`chrome.storage.session.remove(...)`) and clears any in-worker memory variables.
+  - Expiry makes a session logically unusable at the deadline. A sleeping worker cannot guarantee key deletion at that instant. On the next runnable event, clear the vault session fields and release worker/UI references. JavaScript garbage collection, browser processes, OS paging and diagnostic tooling preclude guaranteed memory zeroization.
 - **Auto-Lock & Service Worker Restart Behavior:**
   - Never rely solely on in-memory `setTimeout` timers for auto-lock because Chrome terminates idle MV3 Service Workers (~30 s).
   - Authoritative enforcement checks `Date.now() >= sessionState.expiresAt` on **every** SW wakeup and before **every** vault read/write/decrypt operation; expired sessions fail closed and purge `storage.session` immediately.
   - Background periodic lock sweep via `chrome.alarms` (requires explicit Phase 2 manifest permission evaluation/approval for `'alarms'`, NOT declared in Phase 1).
 - **Cross-Window Lock Synchronization:**
   - Open extension UI views (`sidepanel.html` and all `dashboard.html` tabs) listen to `browser.storage.onChanged` (`areaName === 'session'`) AND validated background `PAFA_VAULT_STATE_CHANGED` events (origin/role-checked per `CX-P1-05`).
-  - Whenever `lock` triggers, TTL expires, or `unlockEpoch` changes, every open Dashboard and Side Panel immediately purges in-memory React plaintext state and renders the locked prompt.
+  - When a view receives a lock notification, resumes, or regains visibility, it revalidates the current epoch and expiry before showing plaintext. Treat notifications as hints. The worker serializes lock and commit admission, rechecks epoch after asynchronous crypto and before returning plaintext or committing, and drops obsolete results.
+  - Whenever `lock` triggers, TTL expires, or `unlockEpoch` changes, each runnable Dashboard and Side Panel purges in-memory React plaintext state and renders the locked prompt.
 
 ### 3.5 Atomic Mutations, Passphrase Changes, Backups & Failure Handling
 - **Atomic Passphrase Change:**
@@ -78,9 +80,9 @@
   2. Derive new KEK using a brand-new 32-byte salt and target `iterations` (`>= 600,000`), re-wrap the existing DEK (or optionally rotate DEK across records) with a fresh 12-byte `wrapIv` and updated `headerAad`.
   3. Commit updated `vault_header` inside a single atomic IndexedDB `readwrite` transaction (rollback cleanly on abort/error).
 - **Atomic Backup Import / Restore & Migration Recovery:**
-  - Encrypted `.pafabak` export envelope contains `{ formatVersion: 1, exportId, kdf, wrapIvB64, saltB64, payloadIvB64, ciphertextAndTagB64 }` with full header AAD authentication.
-  - Restore decrypts and Zod-validates the **entire** backup payload in memory *before* opening a single multi-store IndexedDB `readwrite` transaction (`transaction.onabort` rolls back all stores atomically on mid-write crash/tab close).
-  - Schema migrations increment `vaultFormatVersion` inside a single atomic transaction (or write versioned shadow records + atomic header version flip with `migrationState` recovery check on startup so interrupted migrations never leave mixed-schema corrupted data).
+  - An encrypted export has a fresh export ID, salt, wrapping KEK and export DEK. Include the wrapped export DEK, KDF parameters, algorithm versions, wrap IV, payload IV and authenticated ciphertext in the envelope. Bound total bytes, record counts and KDF work before key derivation or allocation. Authenticate the versioned header and the complete payload before accepting data.
+  - Capture the source revision, key ID and session epoch before staging. Finish all asynchronous Web Crypto, schema validation, IV reservations and record encryption before opening the commit transaction. In one short multi-store readwrite transaction, read and compare the current revision/key with the captured values and replace rows plus header/revision atomically. On conflict abort, discard staged output and reload or retry from a fresh snapshot with new reservations. Apply the same rules to restore, migration and passphrase changes, including header-only rewraps. Wait for transaction completion before reporting success.
+  - For large datasets, stage bounded batches under an unpublished generation. Atomically switch the header's active generation only after completion and a revision check. Reopen from the committed header after interruption, then resume or discard unreachable staging records. Test abort before commit, stale revision, duplicate reservations, crashes between reservation and encryption, and reopen after commit. Object-store or index changes require a versionchange transaction. Unrelated asynchronous work can allow an idle IndexedDB transaction to auto-commit. [IndexedDB transaction lifecycle](https://www.w3.org/TR/IndexedDB/#transaction-lifetime-concept) and [Web Crypto AES-GCM](https://www.w3.org/TR/WebCryptoAPI/#aes-gcm).
 - **Wrong Passphrase & Tamper Handling:**
   - Web Crypto `AES-GCM` tag failure (`OperationError`) MUST fail closed, never expose partial decrypted bytes, reset/retain locked state, and apply progressive in-session retry backoff after consecutive failures without writing PII or passphrase hints to storage/logs.
 - **Explicit Threat-Model Limitations:**

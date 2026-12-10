@@ -1,6 +1,18 @@
 # BUG_REPORT.md — PAFA Defect Ledger & Platform Hazards
 
-**Status:** Phase 1.1 remediation complete and regression-tested (2026-12-10); findings `CX-P1-01`–`CX-P1-07` are **FIXED — PENDING INDEPENDENT RETEST**. Phase 2 remains gated on Codex retest and Project Owner approval.
+**Status:** Phase 1.2 repairs passed local regression verification. Antigravity retest and retail smoke verification are pending.
+
+## Phase 1.2 disposition
+
+| IDs | Repair status |
+| --- | --- |
+| CX-P1-01, CX-P1-07 | Previously independently verified. Storage denial, initialization failures and URL matching regressions passed again. |
+| CX-P1-02, CX-P1-03, CX-P1-04 | Repaired and locally verified. Native document results, full deadline, worker-local ownership and synchronous invalidation replaced the persisted ACK protocol. |
+| CX-P1-05 | Repaired. Content scripts have no command endpoint. Protected UI requests retain exact path, role and schema checks. |
+| CX-P1-06 | Repaired. Launch errors use bounded allowlisted messages and recovery hints. Native retail launch still requires a smoke test. |
+| CX-P1-08 | Repaired and reproduced ordering retested. Packaged panel controls recovered after tab switch and timeout. |
+
+The Phase 1.1 table below records the historical independent verdict. See the [Phase 1.2 handover](docs/reviews/PHASE_1_2_CODEX_REPAIR.md) for current verification.
 
 ---
 
@@ -13,19 +25,22 @@
 
 ---
 
-## 2. Phase 1.1 Remediated Audit Findings (`CX-P1-01`–`CX-P1-07`)
+## 2. Independent Phase 1.1 Retest Findings
 
 See [PHASE_1_CODEX_REVIEW.md](docs/reviews/PHASE_1_CODEX_REVIEW.md) for original audit findings and [PHASE_1_1_REPAIR_REPORT.md](docs/reviews/PHASE_1_1_REPAIR_REPORT.md) for root causes, changed files, and test evidence.
 
 | ID | Severity | Status | Summary of Repair & Regression Coverage |
 |---|---|---|---|
-| **CX-P1-01** | High | **FIXED — PENDING INDEPENDENT RETEST** | Fail-closed `ensureTrustedStorageAccessLevels()` verifying both `local` and `session` `setAccessLevel`, single in-flight deduplication promise, `assertProtectedStorageReady()` + `STORAGE_ISOLATION_FAILED` blocking, SW-routed `theme.ts`, and truthful Privacy snapshot reporting (`storage.test.ts`, `messageRouter.test.ts`, E2E Test 4 `ISOLATED` probe). |
-| **CX-P1-02** | High | **FIXED — PENDING INDEPENDENT RETEST** | Operation-scoped (`operationId`, `nonce`, `expiresAt`), top-frame (`frameId: 0`), `documentId`-bound handshake (`InjectionResult.documentId`, `tabs.sendMessage(..., { frameId: 0, documentId })`, `MessageSender.documentId`), explicit timeout, and one-time consumption rejecting duplicate/replay/mismatched ACKs (`messageRouter.test.ts`, E2E Test 4). |
-| **CX-P1-03** | Medium | **FIXED — PENDING INDEPENDENT RETEST** | Bounded mutex-serialized pending-operation map + per-tab connection status map (`storage.ts`), per-tab supersede cancellation (`OPERATION_SUPERSEDED`), and Side Panel `requestSeqRef` stale-response protection (`messageRouter.test.ts`, E2E Test 4 concurrent/rapid checks). |
-| **CX-P1-04** | Medium | **FIXED — PENDING INDEPENDENT RETEST** | Document-bound `'connected'` state (`documentId`, `url`, `operationId`), full navigation/SPA/close cleanup in `src/background/lifecycle.ts`, and live `PAFA_PROBE_LIVENESS` validation in `computeTabStatus()` (`lifecycle.test.ts`, `messageRouter.test.ts`, E2E Test 4 `/form-a` -> `/form-b` invalidation). |
-| **CX-P1-05** | Medium | **FIXED — PENDING INDEPENDENT RETEST** | Strict allowlist of `/sidepanel.html` (`sidepanel`) and `/dashboard.html` (`dashboard`) with per-role message authorization, `.strict()` Zod schemas, strict `DashboardRouteSchema` enum, and `isTrustedBackgroundSender()` validation (`messages.test.ts`, `security.test.ts`, `messageRouter.test.ts`, E2E Test 3). |
-| **CX-P1-06** | Low | **FIXED — PENDING INDEPENDENT RETEST** | Synchronous `sidePanel.open` with persisted sanitized `LaunchDiagnostic` (`SIDEPANEL_OPEN_FAILED`) + dismissible banner, plus inline error recovery UI on failed `PAFA_OPEN_DASHBOARD` (`lifecycle.test.ts`). |
-| **CX-P1-07** | Low | **FIXED — PENDING INDEPENDENT RETEST** | Structured `URL.hostname` / `URL.pathname` store matching in `evaluateUrlScriptability()`, rejecting lookalike hosts/paths (`permissions.test.ts`). |
+| **CX-P1-01** | High | **FIX VERIFIED** | Independent tests verified missing, rejected and partial initialization, deduplication, fail-closed routing, and actual isolated content-script denial for both storage areas. |
+| **CX-P1-02** | High | **PARTIALLY VERIFIED** | Document-bound one-time ACK and post-injection timeout passed. Coverage still needs the pre-injection deadline and navigation/publication races. |
+| **CX-P1-03** | Medium | **STILL FAILING** | Chromium reproduced an older successful check overwriting a newer one after ACK consumption. Per-tab publication and invalidation must enforce ownership through the final write. |
+| **CX-P1-04** | Medium | **PARTIALLY VERIFIED** | The original same-origin defect did not recur. Chromium covered SPA navigation, reload, and a forced worker restart. Late status reads and writes can still race with invalidation. |
+| **CX-P1-05** | Medium | **PARTIALLY VERIFIED** | Role and exact UI path checks passed. Background sender validation does not positively identify the worker among tabless own-extension contexts. |
+| **CX-P1-06** | Low | **PARTIALLY VERIFIED** | Launch diagnostics and recovery text are present. Raw exception text is truncated rather than redacted, and synchronous toolbar API failure is outside the local catch. Native verification remains required. |
+| **CX-P1-07** | Low | **FIX VERIFIED** | Exact host and path matching passed for stores, lookalikes, unrelated paths, malformed URLs, and supported HTTPS URLs. |
+| **CX-P1-08** | Medium | **OPEN — REPRODUCED** | Switching tabs during a check leaves Check Connection and Refresh Status disabled after the earlier operation finishes. Reproduced with the packaged panel UI in isolated Chromium. |
+
+Evidence and follow-up tests are in the [independent retest](docs/reviews/PHASE_1_1_CODEX_RETEST.md).
 
 ---
 

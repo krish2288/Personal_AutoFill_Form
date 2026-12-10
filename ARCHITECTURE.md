@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — PAFA Proposed System Architecture
 
-**Status:** Phase 1.1 Hardened Baseline — Pending Independent Codex Retest & Manual Retail Browser Smoke Verification (2026-12-10)  
+**Status:** Phase 1.2 Foundation — Pending Independent Antigravity Retest & Manual Retail Browser Smoke Verification (2026-12-10)
 **Target:** Manifest V3 (Google Chrome `minimum_chrome_version: "120"` Primary, Microsoft Edge Secondary)
 
 ---
@@ -48,18 +48,11 @@
 
 ## 3. Component Boundaries & Data Flow
 
-### Phase 1 / Phase 1.1 Implemented Module Map (`src/`)
-- `wxt.config.ts` — WXT configuration (`srcDir: 'src'`, `publicDir: 'src/public'`), Tailwind Vite plugin, MV3 manifest (`minimum_chrome_version: "120"`, `activeTab`, `scripting`, `storage`, `sidePanel`), strict CSP (`script-src 'self'; object-src 'self';`).
-- `src/shared/messages.ts` — Strict (`.strict()`) Zod contracts for `TrustedUiRequest` (allowlisted `DashboardRoute`), `ContentScriptMessage` (operation-scoped `PAFA_CONTENT_ACK`), `BackgroundToContentMessage` (`PAFA_PING_CONTENT`, `PAFA_PROBE_LIVENESS`), `BackgroundToUiEvent`, `ConnectionStatus` (document-bound `documentId`, `url`, `operationId`), `StorageIsolationStatus`, `LaunchDiagnostic`, `PrivacySnapshot`, and `ServiceWorkerResponse`.
-- `src/shared/security.ts` — `classifyMessageSender` verifying `id`, exact `chrome-extension://<ownId>` authority, `sender.origin`, frame bounds, exact allowlisted entrypoint path (`/sidepanel.html` vs `/dashboard.html`), and top-frame content script `documentId`; `isMessageTypeAuthorizedForRole` & `isTrustedBackgroundSender` helpers.
-- `src/shared/permissions.ts` — `evaluateUrlScriptability` rejecting missing `activeTab` URLs, restricted browser schemes, opaque origins, and exact Chrome Web Store / Edge Add-ons hostnames+paths while permitting ordinary URLs with lookalike prefixes.
-- `src/shared/storage.ts` — Fail-closed, mutex-deduplicated `ensureTrustedStorageAccessLevels()` requiring both `storage.local.setAccessLevel` and `storage.session.setAccessLevel` (`TRUSTED_CONTEXTS`), `assertProtectedStorageReady()` gate, bounded per-operation pending map (`MAX_PENDING_OPERATIONS`), per-tab connection status store, authorized-tab map, launch diagnostics, and theme preference.
-- `src/shared/theme.ts` — SW-routed theme hook (`PAFA_GET_THEME` / `PAFA_SET_THEME`) respecting the fail-closed storage isolation gate plus reactive `storage.onChanged` updates.
-- `src/background/lifecycle.ts` — Testable synchronous `sidePanel.open()` gesture handler recording sanitized `LaunchDiagnostic` on failure (`handleActionClicked`), plus navigation invalidation (`handleTabUpdated` clearing stale document state on `status === 'loading'` / URL change while preserving same-origin `activeTab` record) and tab closure cleanup (`handleTabRemoved`).
-- `src/background/messageRouter.ts` & `src/entrypoints/background.ts` — Stateless MV3 Service Worker routing, operation-scoped `runConnectionCheck` capturing `InjectionResult.documentId` and enforcing deadline + one-time ACK consumption, document liveness probing (`PAFA_PROBE_LIVENESS`) in `computeTabStatus`, and role-enforced UI dispatch.
-- `src/entrypoints/connectivity.ts` — Minimal React-free unlisted script (`defineUnlistedScript`) verifying trusted background sender identity, top-frame execution, challenge expiry, origin match, and liveness probes.
-- `src/entrypoints/sidepanel/*` & `src/entrypoints/dashboard/*` — React + Tailwind UI surfaces using semantic design tokens (`src/styles/tokens.css`, `src/components/ui/Primitives.tsx`), Side Panel request sequencing, trusted-sender notification validation, inline launch/dashboard error alerts, and truthful storage isolation status display.
-- *(Phase 2–5 modules — Encrypted IndexedDB Vault, Résumé Parser, Form Detection Engine, 10-Layer Matching Engine, Filling/Undo Engine — are NOT yet implemented.)*
+### Phase 1.2 connection lifecycle
+
+The Side Panel requests an explicit check. The worker verifies the UI role and storage readiness. In `src/background/connections.ts` it assigns a monotonically ordered request owner, targets frame 0 in the isolated world and validates Chrome's returned document ID and the bounded page report. A second call targets that document ID to check liveness. The worker synchronously checks the current owner and deadline and publishes in RAM. Navigation and closure invalidate ownership before asynchronous cleanup. A new worker starts idle. The registry retains at most 64 tab entries and 64 preparations.
+
+The browser binds results to the initiating scripting call. The extension accepts no content-script ACK, ping or worker-privilege claim. Extension ID alone cannot distinguish extension contexts. Only allowlisted UI pages can issue role-authorized requests. The panel refreshes from browser tab events and trusted session storage change hints. Hints never carry authoritative status. The panel tracks busy ownership separately from status request order. See [ADR-012](DECISIONS.md#adr-012).
 
 ```
 +-----------------------------------------------------------------------+

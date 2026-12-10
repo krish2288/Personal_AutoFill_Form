@@ -1,9 +1,5 @@
 import {
-  BackgroundToUiEventSchema,
-  ContentScriptMessageSchema,
   TrustedUiRequestSchema,
-  type BackgroundToUiEvent,
-  type ContentScriptMessage,
   type TrustedUiRequest,
 } from './messages';
 
@@ -108,7 +104,7 @@ export function classifyMessageSender(
     if (!role) {
       return {
         kind: 'rejected',
-        reason: `Extension path '${parsedUrl.pathname}' is not an authorized UI entrypoint.`,
+        reason: 'Extension path is not an authorized UI entrypoint.',
       };
     }
 
@@ -153,38 +149,8 @@ export function isMessageTypeAuthorizedForRole(
   return ALLOWED_UI_MESSAGE_TYPES[role].has(messageType);
 }
 
-export function isTrustedBackgroundSender(
-  sender: SenderContext,
-  ownExtensionId: string,
-): boolean {
-  if (!sender.id || sender.id !== ownExtensionId) {
-    return false;
-  }
-  if (sender.tab !== undefined) {
-    return false;
-  }
-  const expectedOrigin = `chrome-extension://${ownExtensionId}`;
-  if (sender.origin !== undefined && sender.origin !== expectedOrigin) {
-    return false;
-  }
-  if (sender.url !== undefined && !sender.url.startsWith(`${expectedOrigin}/`)) {
-    return false;
-  }
-  return true;
-}
-
 export function parseTrustedUiRequest(raw: unknown): TrustedUiRequest | null {
   const result = TrustedUiRequestSchema.safeParse(raw);
-  return result.success ? result.data : null;
-}
-
-export function parseContentScriptMessage(raw: unknown): ContentScriptMessage | null {
-  const result = ContentScriptMessageSchema.safeParse(raw);
-  return result.success ? result.data : null;
-}
-
-export function parseBackgroundToUiEvent(raw: unknown): BackgroundToUiEvent | null {
-  const result = BackgroundToUiEventSchema.safeParse(raw);
   return result.success ? result.data : null;
 }
 

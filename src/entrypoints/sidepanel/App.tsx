@@ -6,11 +6,6 @@ import {
   type ConnectionStatus,
   type LaunchDiagnostic,
 } from '../../shared/messages';
-import {
-  isTrustedBackgroundSender,
-  parseBackgroundToUiEvent,
-  type SenderContext,
-} from '../../shared/security';
 import { useThemeMode } from '../../shared/theme';
 
 function getToneAndLabel(status: ConnectionStatus): { tone: Tone; label: string } {
@@ -38,6 +33,7 @@ export function App() {
   const [launchDiagnostic, setLaunchDiagnostic] = useState<LaunchDiagnostic | null>(null);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const checkOwner = useRef(0);
   const requestSeqRef = useRef(0);
 
   const fetchTabStatus = useCallback(async (): Promise<{
@@ -74,13 +70,13 @@ export function App() {
           message: 'Unexpected response format from service worker.',
         },
       };
-    } catch (err) {
+    } catch {
       return {
         seq,
         status: {
           state: 'error',
           reasonCode: 'INTERNAL_ERROR',
-          message: err instanceof Error ? err.message : 'Unable to reach extension service worker.',
+          message: 'Unable to reach extension service worker.',
         },
       };
     }
@@ -107,33 +103,43 @@ export function App() {
       }
     });
 
-    const listener = (message: unknown, sender: unknown): void => {
-      if (!isTrustedBackgroundSender(sender as SenderContext, browser.runtime.id)) {
-        return;
-      }
-      const event = parseBackgroundToUiEvent(message);
-      if (!event) {
-        return;
-      }
+    const refresh = () => {
       void fetchTabStatus().then((result) => {
         if (active && result.seq === requestSeqRef.current) {
           setStatus(result.status);
-          if (result.launchDiagnostic !== undefined) {
-            setLaunchDiagnostic(result.launchDiagnostic);
-          }
+          if (result.launchDiagnostic !== undefined) setLaunchDiagnostic(result.launchDiagnostic);
         }
       });
     };
-
-    browser.runtime.onMessage.addListener(listener);
+    const onTabChange = () => {
+      ++checkOwner.current;
+      setChecking(false);
+      refresh();
+    };
+    const onUpdate = (_id: number, change: { status?: string; url?: string }) => {
+      if (change.status === 'loading' || change.url) onTabChange();
+    };
+    const onStorage = (changes: Record<string, unknown>, area: string) => {
+      if (area === 'session' && ('pafa_connection_changed' in changes || 'pafa_session_launch_diagnostic' in changes)) refresh();
+    };
+    browser.tabs.onActivated.addListener(onTabChange);
+    browser.tabs.onRemoved.addListener(onTabChange);
+    browser.tabs.onUpdated.addListener(onUpdate);
+    browser.storage.onChanged.addListener(onStorage);
     return () => {
       active = false;
-      browser.runtime.onMessage.removeListener(listener);
+      checkOwner.current = checkOwner.current + 1;
+      requestSeqRef.current = requestSeqRef.current + 1;
+      browser.tabs.onActivated.removeListener(onTabChange);
+      browser.tabs.onRemoved.removeListener(onTabChange);
+      browser.tabs.onUpdated.removeListener(onUpdate);
+      browser.storage.onChanged.removeListener(onStorage);
     };
   }, [fetchTabStatus]);
 
   const handleCheckConnection = async (): Promise<void> => {
     const seq = ++requestSeqRef.current;
+    const owner = ++checkOwner.current;
     setChecking(true);
     try {
       const raw = await browser.runtime.sendMessage({ type: 'PAFA_CHECK_TAB_CONNECTION' });
@@ -156,17 +162,17 @@ export function App() {
           message: 'Received unexpected response format from service worker.',
         });
       }
-    } catch (err) {
+    } catch {
       if (seq !== requestSeqRef.current) {
         return;
       }
       setStatus({
         state: 'error',
         reasonCode: 'INTERNAL_ERROR',
-        message: err instanceof Error ? err.message : 'Connection check failed.',
+        message: 'Connection check failed.',
       });
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (owner === checkOwner.current) {
         setChecking(false);
       }
     }
@@ -193,8 +199,8 @@ export function App() {
             : `${parsed.data.message} Try opening a standard browser window and clicking Dashboard again.`,
         );
       }
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : 'Service worker could not be reached.';
+    } catch {
+      const detail = 'Service worker could not be reached.';
       setDashboardError(
         `Could not open PAFA Dashboard (${detail}). Reload the extension if the background worker was interrupted.`,
       );

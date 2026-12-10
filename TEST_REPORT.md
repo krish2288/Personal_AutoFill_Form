@@ -1,6 +1,32 @@
 # TEST_REPORT.md — PAFA Testing Strategy & Execution Ledger
 
-**Current Phase:** Phase 1.1 Security Hardening & Defect Repair (Executed 2026-12-10; Pending Independent Codex Retest & Manual Retail Smoke Tests)
+**Current phase:** Phase 1.2. Independent and retail verification pending.
+
+## Phase 1.2 verification by Codex
+
+| Command or check | Observed result |
+| --- | --- |
+| `npm.cmd run typecheck` and `npm.cmd run lint` | Passed. Final lint reported no warnings. |
+| `npm.cmd run test:unit` | 41/41 tests, six suites. Deferred and fake-clock tests cover reversed completion, document invalidation, preparation/injection/validation deadlines, parallel tabs and rejected legacy messages. |
+| `npm.cmd run build` and `npm.cmd run build:edge` | Passed. Both builds 456.79 kB, with identical production manifests. |
+| `npm.cmd run test:e2e` | 5/5 passed in 14.9 s. One worker, isolated Chromium 159 profiles. First three tests use the production output. Two additional tests use a temporary loopback manifest copy. |
+| `npm.cmd audit --audit-level=moderate` | 0 reported vulnerabilities. |
+| Native Chrome/Edge toolbar, drawer and production activeTab | MANUAL VERIFICATION REQUIRED. Chrome 120 and natural worker suspension were not exercised. |
+
+Both formerly failing race diagnostics passed in the packaged browser suite. It also delayed an older storage hint, released injection after timeout, and stopped the extension worker during a check via CDP. A subsequent request returned idle. An early test run exposed a misencoded busy-button locator, corrected before the final full run. [Phase 1.2 report](docs/reviews/PHASE_1_2_CODEX_REPAIR.md)
+
+## Independent Codex Phase 1.1 retest (2026-12-10)
+
+| Check | Independent result |
+|---|---|
+| Type checking, lint, unit | `npm.cmd run typecheck`, `npm.cmd run lint`, and `npm.cmd run test:unit` passed. 32 tests across six suites. |
+| Production builds | `npm.cmd run build` and `npm.cmd run build:edge` passed at 557.46 kB each. Generated manifests matched with the four approved permissions and no host grants or persistent content scripts. |
+| Playwright | `npm.cmd run test:e2e` passed 4/4 in 10.0 s using installed Chromium 159.0.8154.6 in isolated profiles. Tests 1–3 used the production output. Successful handshake and isolated-world storage denial used the temporary loopback manifest in test 4. |
+| Targeted Chromium diagnostics | Verified same-origin navigation, reload, SPA navigation, cross-origin without a test-host grant, tab closure, and forced worker restart after a completed check. Reproduced older result overwrite and disabled panel controls following a tab switch. Natural suspension and in-flight worker termination were not tested. |
+| Dependency advisories | `npm.cmd audit --audit-level=moderate` reported 0 vulnerabilities. |
+| Native retail action, drawer and production `activeTab` | **MANUAL VERIFICATION REQUIRED** for both Chrome and Edge. Chrome 120 runtime was not tested. |
+
+See the [independent retest](docs/reviews/PHASE_1_1_CODEX_RETEST.md) for per-finding evidence and remaining regressions.
 
 ---
 

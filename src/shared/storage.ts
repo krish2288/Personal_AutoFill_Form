@@ -1,9 +1,7 @@
 import { browser } from 'wxt/browser';
 import {
-  ConnectionStatusSchema,
   LaunchDiagnosticSchema,
   ThemeModeSchema,
-  type ConnectionStatus,
   type LaunchDiagnostic,
   type StorageIsolationStatus,
   type ThemeMode,
@@ -11,47 +9,13 @@ import {
 
 const THEME_STORAGE_KEY = 'pafa_ui_theme_mode';
 const SESSION_AUTHORIZED_TABS_KEY = 'pafa_session_authorized_tabs';
-const SESSION_PENDING_OPS_KEY = 'pafa_session_pending_operations';
-const SESSION_TAB_STATUSES_KEY = 'pafa_session_tab_statuses';
 const SESSION_LAUNCH_DIAGNOSTIC_KEY = 'pafa_session_launch_diagnostic';
 
-const MAX_PENDING_OPERATIONS = 24;
-const SETTLED_OPERATION_RETENTION_MS = 60_000;
 
 export interface AuthorizedTabRecord {
   tabId: number;
   origin: string;
   grantedAt: number;
-}
-
-export type PendingOperationStatus =
-  | 'injecting'
-  | 'awaiting_ack'
-  | 'acknowledged'
-  | 'consumed'
-  | 'cancelled'
-  | 'failed';
-
-export interface PendingOperationRecord {
-  operationId: string;
-  operationType: 'CONNECTIVITY_CHECK';
-  tabId: number;
-  frameId: number;
-  nonce: string;
-  expectedOrigin: string;
-  expectedDocumentId?: string;
-  createdAt: number;
-  expiresAt: number;
-  status: PendingOperationStatus;
-  ackData?: {
-    documentId: string;
-    origin: string;
-    title: string;
-    readyState: 'loading' | 'interactive' | 'complete';
-    visibilityState: string;
-    acknowledgedAt: number;
-  };
-  failureReason?: string;
 }
 
 export class ProtectedStorageUnavailableError extends Error {
@@ -241,168 +205,6 @@ async function getAuthorizedTabsMapRaw(): Promise<Record<string, AuthorizedTabRe
     return { ...(raw as Record<string, AuthorizedTabRecord>) };
   }
   return {};
-}
-
-function prunePendingOperationsMap(
-  ops: Record<string, PendingOperationRecord>,
-  now = Date.now(),
-): Record<string, PendingOperationRecord> {
-  const activeEntries = Object.entries(ops).filter(([, record]) => {
-    const isActive =
-      record.status === 'injecting' ||
-      record.status === 'awaiting_ack' ||
-      record.status === 'acknowledged';
-    if (isActive) {
-      return record.expiresAt + SETTLED_OPERATION_RETENTION_MS > now;
-    }
-    return record.createdAt + SETTLED_OPERATION_RETENTION_MS > now;
-  });
-
-  if (activeEntries.length <= MAX_PENDING_OPERATIONS) {
-    return Object.fromEntries(activeEntries);
-  }
-
-  activeEntries.sort(([, a], [, b]) => b.createdAt - a.createdAt);
-  return Object.fromEntries(activeEntries.slice(0, MAX_PENDING_OPERATIONS));
-}
-
-async function getPendingOperationsMapRaw(): Promise<Record<string, PendingOperationRecord>> {
-  const data = await browser.storage.session.get(SESSION_PENDING_OPS_KEY);
-  const raw = data[SESSION_PENDING_OPS_KEY];
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return { ...(raw as Record<string, PendingOperationRecord>) };
-  }
-  return {};
-}
-
-export async function createPendingOperation(record: PendingOperationRecord): Promise<void> {
-  await assertProtectedStorageReady();
-  await withSessionMutex(async () => {
-    const ops = prunePendingOperationsMap(await getPendingOperationsMapRaw());
-    // Cancel any previous in-flight operation for the same tab so stale ops cannot overwrite newer state
-    for (const [opId, existing] of Object.entries(ops)) {
-      if (
-        existing.tabId === record.tabId &&
-        (existing.status === 'injecting' ||
-          existing.status === 'awaiting_ack' ||
-          existing.status === 'acknowledged')
-      ) {
-        ops[opId] = {
-          ...existing,
-          status: 'cancelled',
-          failureReason: 'Superseded by a newer connectivity check.',
-        };
-      }
-    }
-    ops[record.operationId] = record;
-    await browser.storage.session.set({
-      [SESSION_PENDING_OPS_KEY]: prunePendingOperationsMap(ops),
-    });
-  });
-}
-
-export async function getPendingOperation(
-  operationId: string,
-): Promise<PendingOperationRecord | null> {
-  await assertProtectedStorageReady();
-  const ops = await getPendingOperationsMapRaw();
-  return ops[operationId] ?? null;
-}
-
-export async function mutatePendingOperation<T>(
-  operationId: string,
-  mutator: (current: PendingOperationRecord | null) => {
-    next?: PendingOperationRecord | null;
-    result: T;
-  },
-): Promise<T> {
-  await assertProtectedStorageReady();
-  return await withSessionMutex(async () => {
-    const ops = prunePendingOperationsMap(await getPendingOperationsMapRaw());
-    const current = ops[operationId] ?? null;
-    const { next, result } = mutator(current);
-    if (next === null) {
-      delete ops[operationId];
-      await browser.storage.session.set({ [SESSION_PENDING_OPS_KEY]: ops });
-    } else if (next !== undefined) {
-      ops[operationId] = next;
-      await browser.storage.session.set({
-        [SESSION_PENDING_OPS_KEY]: prunePendingOperationsMap(ops),
-      });
-    }
-    return result;
-  });
-}
-
-export async function cancelPendingOperationsForTab(
-  tabId: number,
-  reason = 'Tab navigated or closed.',
-): Promise<void> {
-  await assertProtectedStorageReady();
-  await withSessionMutex(async () => {
-    const ops = prunePendingOperationsMap(await getPendingOperationsMapRaw());
-    let changed = false;
-    for (const [opId, op] of Object.entries(ops)) {
-      if (
-        op.tabId === tabId &&
-        (op.status === 'injecting' ||
-          op.status === 'awaiting_ack' ||
-          op.status === 'acknowledged')
-      ) {
-        ops[opId] = {
-          ...op,
-          status: 'cancelled',
-          failureReason: reason,
-        };
-        changed = true;
-      }
-    }
-    if (changed) {
-      await browser.storage.session.set({ [SESSION_PENDING_OPS_KEY]: ops });
-    }
-  });
-}
-
-async function getTabStatusesMapRaw(): Promise<Record<string, ConnectionStatus>> {
-  const data = await browser.storage.session.get(SESSION_TAB_STATUSES_KEY);
-  const raw = data[SESSION_TAB_STATUSES_KEY];
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return { ...(raw as Record<string, ConnectionStatus>) };
-  }
-  return {};
-}
-
-export async function saveTabConnectionStatus(
-  tabId: number,
-  status: ConnectionStatus,
-): Promise<void> {
-  await assertProtectedStorageReady();
-  const validated = ConnectionStatusSchema.parse(status);
-  await withSessionMutex(async () => {
-    const existing = await getTabStatusesMapRaw();
-    existing[String(tabId)] = validated;
-    await browser.storage.session.set({ [SESSION_TAB_STATUSES_KEY]: existing });
-  });
-}
-
-export async function getTabConnectionStatus(tabId: number): Promise<ConnectionStatus | null> {
-  await assertProtectedStorageReady();
-  const existing = await getTabStatusesMapRaw();
-  const raw = existing[String(tabId)];
-  if (!raw) return null;
-  const parsed = ConnectionStatusSchema.safeParse(raw);
-  return parsed.success ? parsed.data : null;
-}
-
-export async function clearTabConnectionStatus(tabId: number): Promise<void> {
-  await assertProtectedStorageReady();
-  await withSessionMutex(async () => {
-    const existing = await getTabStatusesMapRaw();
-    if (String(tabId) in existing) {
-      delete existing[String(tabId)];
-      await browser.storage.session.set({ [SESSION_TAB_STATUSES_KEY]: existing });
-    }
-  });
 }
 
 export async function saveLaunchDiagnostic(diagnostic: LaunchDiagnostic): Promise<void> {

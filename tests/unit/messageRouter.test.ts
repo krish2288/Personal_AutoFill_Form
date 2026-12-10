@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
-import { handleTabUpdated } from '../../src/background/lifecycle';
-import { handleRuntimeMessage, runConnectionCheck } from '../../src/background/messageRouter';
+import { handleTabRemoved, handleTabUpdated } from '../../src/background/lifecycle';
+import { computeTabStatus, runConnectionCheck } from '../../src/background/connections';
+import { handleRuntimeMessage } from '../../src/background/messageRouter';
 import {
-  getPendingOperation,
   getThemePreference,
   resetStorageIsolationState,
   setThemePreference,
@@ -223,456 +223,94 @@ describe('background messageRouter & security hardening (Phase 1.1)', () => {
     });
   });
 
-  it('completes operation-scoped document-bound handshake and rejects wrong tab/frame/document/nonce/replay (CX-P1-02)', async () => {
-    const tabId = 99;
-    const origin = 'https://forms.example.test';
-    const docId = 'DOC-UUID-99';
-    const tabObj: Partial<globalThis.Browser.tabs.Tab> = {
-      id: tabId,
-      url: `${origin}/intake`,
-      index: 0,
-      pinned: false,
-      highlighted: true,
-      windowId: 1,
-      active: true,
-      incognito: false,
-    };
 
-    mockTabsQuery([tabObj]);
-    vi.spyOn(fakeBrowser.tabs, 'get').mockImplementation(
-      (() => Promise.resolve(tabObj as globalThis.Browser.tabs.Tab)) as unknown as typeof fakeBrowser.tabs.get,
-    );
-    vi.spyOn(fakeBrowser.scripting, 'executeScript').mockImplementation(
-      (() =>
-        Promise.resolve([
-          { frameId: 0, documentId: docId, result: undefined },
-        ])) as unknown as typeof fakeBrowser.scripting.executeScript,
-    );
+  const url = 'https://forms.example.test/intake';
+  const snapshot = { url, origin: new URL(url).origin, title: 'Fixture', readyState: 'complete', visibilityState: 'visible' };
+  const reply = [{frameId: 0, documentId: 'doc', result: snapshot}];
 
-    let capturedOpId = '';
-    let capturedNonce = '';
-    let replayAttemptResult: unknown;
-    let wrongDocResult: unknown;
-    let wrongTabResult: unknown;
-    let wrongFrameResult: unknown;
-    let wrongNonceResult: unknown;
+  function fixture() {
+    vi.spyOn(fakeBrowser.tabs, 'get').mockImplementation(async id => ({ id, url } as globalThis.Browser.tabs.Tab));
+    return vi.spyOn(fakeBrowser.scripting, 'executeScript').mockImplementation(async details =>
+      details.target.documentIds ? [{frameId: 0, documentId: 'doc', result: url}] : reply);
+  }
+  function barrier() {
+    let open!: () => void;
+    const wait = new Promise<void>(resolve => { open = resolve; });
+    return {wait, open};
+  }
 
-    vi.spyOn(fakeBrowser.tabs, 'sendMessage').mockImplementation(
-      (async (_tid: number, msg: unknown, options?: { frameId?: number; documentId?: string }) => {
-        const payload = msg as {
-          type: string;
-          operationId?: string;
-          nonce?: string;
-          expectedOrigin?: string;
-          expectedDocumentId?: string;
-        };
-        if (payload.type === 'PAFA_PROBE_LIVENESS') {
-          return { alive: true, origin, url: `${origin}/intake` };
-        }
-        expect(options).toEqual({ frameId: 0, documentId: docId });
-        capturedOpId = payload.operationId!;
-        capturedNonce = payload.nonce!;
+  it('publishes the newest successful check even if the older final validation returns last', async () => {
+    const script = fixture();
+    const entered = barrier(), release = barrier();
+    script.mockImplementationOnce(async () => reply).mockImplementationOnce(async () => {
+      entered.open(); await release.wait;
+      return [{frameId: 0, documentId: 'doc', result: url}];
+    });
+    const old = runConnectionCheck(201);
+    await entered.wait;
+    const [latest, other] = await Promise.all([runConnectionCheck(201),runConnectionCheck(202)]);
+    expect(latest.state).toBe('connected');
+    expect(other.state).toBe('connected');
+    release.open();
+    expect(await old).toMatchObject({reasonCode: 'OPERATION_SUPERSEDED'});
+    expect(await computeTabStatus(201)).toEqual(latest);
+    expect(await computeTabStatus(202)).toEqual(other);
+  });
 
-        wrongTabResult = await handleRuntimeMessage(
-          {
-            type: 'PAFA_CONTENT_ACK',
-            operationId: capturedOpId,
-            nonce: capturedNonce,
-            origin,
-            title: 'Wrong Tab',
-            readyState: 'complete',
-            visibilityState: 'visible',
-          },
-          {
-            id: EXT_ID,
-            frameId: 0,
-            documentId: docId,
-            origin,
-            tab: { id: tabId + 1, url: `${origin}/intake` },
-          },
-        );
+  it.each(['same-origin','cross-origin','close'])('invalidates during final document validation on %s', async kind => {
+    const script = fixture();
+    const entered = barrier(), release = barrier();
+    script.mockImplementationOnce(async () => reply).mockImplementationOnce(async () => {
+      entered.open(); await release.wait;
+      return [{frameId: 0, documentId: 'doc', result: url}];
+    });
+    const check = runConnectionCheck(301);
+    await entered.wait;
+    if (kind === 'close') await handleTabRemoved(301);
+    else await handleTabUpdated(301,{url: kind === 'same-origin' ? url + '/b' : 'https://other.invalid'});
+    release.open();
+    expect(await check).toMatchObject({reasonCode: 'NAVIGATION_INTERRUPTED'});
+    expect((await computeTabStatus(301)).state).toBe('idle');
+  });
 
-        wrongFrameResult = await handleRuntimeMessage(
-          {
-            type: 'PAFA_CONTENT_ACK',
-            operationId: capturedOpId,
-            nonce: capturedNonce,
-            origin,
-            title: 'Subframe',
-            readyState: 'complete',
-            visibilityState: 'visible',
-          },
-          {
-            id: EXT_ID,
-            frameId: 2,
-            documentId: docId,
-            origin,
-            tab: { id: tabId, url: `${origin}/intake` },
-          },
-        );
-
-        wrongDocResult = await handleRuntimeMessage(
-          {
-            type: 'PAFA_CONTENT_ACK',
-            operationId: capturedOpId,
-            nonce: capturedNonce,
-            origin,
-            title: 'Wrong Doc',
-            readyState: 'complete',
-            visibilityState: 'visible',
-          },
-          {
-            id: EXT_ID,
-            frameId: 0,
-            documentId: 'DOC-OTHER',
-            origin,
-            tab: { id: tabId, url: `${origin}/intake` },
-          },
-        );
-
-        wrongNonceResult = await handleRuntimeMessage(
-          {
-            type: 'PAFA_CONTENT_ACK',
-            operationId: capturedOpId,
-            nonce: '22222222-2222-4222-8222-222222222222',
-            origin,
-            title: 'Wrong Nonce',
-            readyState: 'complete',
-            visibilityState: 'visible',
-          },
-          {
-            id: EXT_ID,
-            frameId: 0,
-            documentId: docId,
-            origin,
-            tab: { id: tabId, url: `${origin}/intake` },
-          },
-        );
-
-        // Genuine matching ACK (accepted exactly once)
-        const validAck = await handleRuntimeMessage(
-          {
-            type: 'PAFA_CONTENT_ACK',
-            operationId: capturedOpId,
-            nonce: capturedNonce,
-            origin,
-            title: 'Intake Form',
-            readyState: 'complete',
-            visibilityState: 'visible',
-          },
-          {
-            id: EXT_ID,
-            frameId: 0,
-            documentId: docId,
-            origin,
-            tab: { id: tabId, url: `${origin}/intake` },
-          },
-        );
-
-        // Duplicate ACK on same operation must be rejected
-        replayAttemptResult = await handleRuntimeMessage(
-          {
-            type: 'PAFA_CONTENT_ACK',
-            operationId: capturedOpId,
-            nonce: capturedNonce,
-            origin,
-            title: 'Duplicate Replay',
-            readyState: 'complete',
-            visibilityState: 'visible',
-          },
-          {
-            id: EXT_ID,
-            frameId: 0,
-            documentId: docId,
-            origin,
-            tab: { id: tabId, url: `${origin}/intake` },
-          },
-        );
-
-        return { ok: validAck.ok };
-      }) as unknown as typeof fakeBrowser.tabs.sendMessage,
-    );
-
-    const response = await handleRuntimeMessage(
-      { type: 'PAFA_CHECK_TAB_CONNECTION' },
-      SIDEPANEL_SENDER,
-    );
-
-    expect(wrongTabResult).toMatchObject({ ok: false, code: 'UNAUTHORIZED_SENDER' });
-    expect(wrongFrameResult).toMatchObject({ ok: false, code: 'UNAUTHORIZED_SENDER' });
-    expect(wrongDocResult).toMatchObject({ ok: false, code: 'UNAUTHORIZED_SENDER' });
-    expect(wrongNonceResult).toMatchObject({ ok: false, code: 'UNAUTHORIZED_SENDER' });
-    expect(replayAttemptResult).toMatchObject({ ok: false, code: 'UNAUTHORIZED_SENDER' });
-
-    expect(response.ok).toBe(true);
-    if (response.ok && response.status?.state === 'connected') {
-      expect(response.status.report.operationId).toBe(capturedOpId);
-      expect(response.status.report.documentId).toBe(docId);
-      expect(response.status.report.url).toBe(`${origin}/intake`);
-      expect(response.status.report.origin).toBe(origin);
-      expect(response.status.report.title).toBe('Intake Form');
-      expect(response.status.report.roundTripVerified).toBe(true);
+  it.each(['injection','validation','preparation'])('deadline covers %s and discards late completion', async phase => {
+    const script = fixture();
+    const entered = barrier(), release = barrier();
+    const delay = async () => { entered.open(); await release.wait; };
+    if (phase === 'preparation') {
+      (fakeBrowser.storage.local as unknown as StorageWithAccessLevel).setAccessLevel = delay;
+    } else {
+      if (phase === 'validation') script.mockImplementationOnce(async () => reply);
+      script.mockImplementationOnce(async () => { await delay(); return reply; });
     }
-
-    // Replaying after operation is consumed must also fail
-    const postConsumeReplay = await handleRuntimeMessage(
-      {
-        type: 'PAFA_CONTENT_ACK',
-        operationId: capturedOpId,
-        nonce: capturedNonce,
-        origin,
-        title: 'Post-Consume Replay',
-        readyState: 'complete',
-        visibilityState: 'visible',
-      },
-      {
-        id: EXT_ID,
-        frameId: 0,
-        documentId: docId,
-        origin,
-        tab: { id: tabId, url: `${origin}/intake` },
-      },
-    );
-    expect(postConsumeReplay).toMatchObject({ ok: false, code: 'UNAUTHORIZED_SENDER' });
-    expect((await getPendingOperation(capturedOpId))?.status).toBe('consumed');
+    vi.useFakeTimers();
+    try {
+      const pending = runConnectionCheck(401,{timeoutMs: 100});
+      await entered.wait;
+      await vi.advanceTimersByTimeAsync(101);
+      expect(await pending).toMatchObject({reasonCode: 'CONTENT_SCRIPT_TIMEOUT'});
+      release.open();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await computeTabStatus(401)).state).not.toBe('connected');
+    } finally { release.open(); vi.useRealTimers(); }
   });
 
-  it('rejects missing documentId from executeScript and enforces handshake timeout', async () => {
-    const tabId = 105;
-    const tabObj: Partial<globalThis.Browser.tabs.Tab> = {
-      id: tabId,
-      url: 'https://forms.example.test/step1',
-      index: 0,
-      pinned: false,
-      highlighted: true,
-      windowId: 1,
-      active: true,
-      incognito: false,
-    };
-    mockTabsQuery([tabObj]);
-    vi.spyOn(fakeBrowser.tabs, 'get').mockImplementation(
-      (() => Promise.resolve(tabObj as globalThis.Browser.tabs.Tab)) as unknown as typeof fakeBrowser.tabs.get,
-    );
+  it.each([[], [{...reply[0], documentId: ''}], [{...reply[0], frameId: 1}]])(
+    'rejects invalid browser injection identity %#', async (...entries) => {
+      fixture().mockImplementationOnce(async () => entries);
+      expect(await runConnectionCheck(105)).toMatchObject({reasonCode:'INJECTION_FAILED'});
+    },
+  );
 
-    vi.spyOn(fakeBrowser.scripting, 'executeScript').mockImplementation(
-      (() => Promise.resolve([])) as unknown as typeof fakeBrowser.scripting.executeScript,
-    );
-    const missingDocRes = await runConnectionCheck(tabId);
-    expect(missingDocRes).toMatchObject({
-      state: 'error',
-      reasonCode: 'INJECTION_FAILED',
-    });
-
-    vi.spyOn(fakeBrowser.scripting, 'executeScript').mockImplementation(
-      (() =>
-        Promise.resolve([
-          { frameId: 0, documentId: 'DOC-TIMEOUT', result: undefined },
-        ])) as unknown as typeof fakeBrowser.scripting.executeScript,
-    );
-    vi.spyOn(fakeBrowser.tabs, 'sendMessage').mockImplementation(
-      (() => new Promise(() => undefined)) as unknown as typeof fakeBrowser.tabs.sendMessage,
-    );
-
-    const timeoutRes = await runConnectionCheck(tabId, { timeoutMs: 25 });
-    expect(timeoutRes).toMatchObject({
-      state: 'error',
-      reasonCode: 'CONTENT_SCRIPT_TIMEOUT',
-    });
-  });
-
-  it('isolates concurrent tab operations and prevents slower superseded checks from overwriting newer results (CX-P1-03)', async () => {
-    const originA = 'https://alpha.example';
-    const originB = 'https://beta.example';
-    const tab1: Partial<globalThis.Browser.tabs.Tab> = {
-      id: 201,
-      url: `${originA}/form`,
-      index: 0,
-      pinned: false,
-      highlighted: true,
-      windowId: 1,
-      active: true,
-      incognito: false,
-    };
-    const tab2: Partial<globalThis.Browser.tabs.Tab> = {
-      id: 202,
-      url: `${originB}/form`,
-      index: 1,
-      pinned: false,
-      highlighted: false,
-      windowId: 1,
-      active: false,
-      incognito: false,
-    };
-
-    vi.spyOn(fakeBrowser.tabs, 'get').mockImplementation(
-      (async (tid: number) =>
-        (tid === 201 ? tab1 : tab2) as globalThis.Browser.tabs.Tab) as typeof fakeBrowser.tabs.get,
-    );
-    vi.spyOn(fakeBrowser.scripting, 'executeScript').mockImplementation(
-      (async (details: { target: { tabId: number } }) => [
-        { frameId: 0, documentId: `DOC-${details.target.tabId}`, result: undefined },
-      ]) as unknown as typeof fakeBrowser.scripting.executeScript,
-    );
-
-    let releaseSlowOp!: () => void;
-    let firstTab201Call = true;
-
-    vi.spyOn(fakeBrowser.tabs, 'sendMessage').mockImplementation(
-      (async (tid: number, msg: unknown) => {
-        const payload = msg as {
-          type: string;
-          operationId: string;
-          nonce: string;
-          expectedOrigin: string;
-          expectedDocumentId: string;
-        };
-        if (payload.type === 'PAFA_PROBE_LIVENESS') {
-          return {
-            alive: true,
-            origin: tid === 201 ? originA : originB,
-            url: tid === 201 ? tab1.url : tab2.url,
-          };
-        }
-
-        if (tid === 201 && firstTab201Call) {
-          firstTab201Call = false;
-          await new Promise<void>((res) => {
-            releaseSlowOp = res;
-          });
-          // Slow operation finishes late with failure after newer check already succeeded
-          throw new Error('Slow op failed late');
-        }
-
-        const ack = await handleRuntimeMessage(
-          {
-            type: 'PAFA_CONTENT_ACK',
-            operationId: payload.operationId,
-            nonce: payload.nonce,
-            origin: payload.expectedOrigin,
-            title: tid === 201 ? 'Fast Alpha' : 'Concurrent Beta',
-            readyState: 'complete',
-            visibilityState: 'visible',
-          },
-          {
-            id: EXT_ID,
-            frameId: 0,
-            documentId: payload.expectedDocumentId,
-            origin: payload.expectedOrigin,
-            tab: { id: tid, url: `${payload.expectedOrigin}/form` },
-          },
-        );
-        return { ok: ack.ok };
-      }) as unknown as typeof fakeBrowser.tabs.sendMessage,
-    );
-
-    // Start slow op on tab 201, then rapid second op on 201 + concurrent op on tab 202
-    const slowPromise = runConnectionCheck(201);
-    await new Promise((r) => setTimeout(r, 10));
-    const [fast201, concurrent202] = await Promise.all([
-      runConnectionCheck(201),
-      runConnectionCheck(202),
-    ]);
-
-    expect(fast201.state).toBe('connected');
-    expect(concurrent202.state).toBe('connected');
-
-    releaseSlowOp();
-    const slowOutcome = await slowPromise;
-    expect(slowOutcome).toMatchObject({
-      state: 'error',
-      reasonCode: 'OPERATION_SUPERSEDED',
-    });
-
-    // Latest verified status for tab 201 MUST NOT be overwritten by late failing slow op
-    mockTabsQuery([tab1]);
-    const finalStatusRes = await handleRuntimeMessage(
-      { type: 'PAFA_GET_TAB_STATUS' },
-      SIDEPANEL_SENDER,
-    );
-    expect(finalStatusRes.ok).toBe(true);
-    if (finalStatusRes.ok) {
-      expect(finalStatusRes.status?.state).toBe('connected');
-      if (finalStatusRes.status?.state === 'connected') {
-        expect(finalStatusRes.status.report.title).toBe('Fast Alpha');
-      }
-    }
-  });
-
-  it('invalidates stale connected state immediately on same-origin navigation and dead document reload (CX-P1-04)', async () => {
-    const tabId = 301;
-    const origin = 'https://sameorigin.example';
-    let currentUrl = `${origin}/form-a`;
-
-    const makeTab = () =>
-      ({
-        id: tabId,
-        url: currentUrl,
-        index: 0,
-        pinned: false,
-        highlighted: true,
-        windowId: 1,
-        active: true,
-        incognito: false,
-      }) as globalThis.Browser.tabs.Tab;
-
-    mockTabsQuery([makeTab()]);
-    vi.spyOn(fakeBrowser.tabs, 'query').mockImplementation(
-      (() => Promise.resolve([makeTab()])) as unknown as typeof fakeBrowser.tabs.query,
-    );
-    vi.spyOn(fakeBrowser.tabs, 'get').mockImplementation(
-      (() => Promise.resolve(makeTab())) as unknown as typeof fakeBrowser.tabs.get,
-    );
-    vi.spyOn(fakeBrowser.scripting, 'executeScript').mockImplementation(
-      (() =>
-        Promise.resolve([
-          { frameId: 0, documentId: 'DOC-FORM-A', result: undefined },
-        ])) as unknown as typeof fakeBrowser.scripting.executeScript,
-    );
-    vi.spyOn(fakeBrowser.tabs, 'sendMessage').mockImplementation(
-      (async (_tid: number, msg: unknown) => {
-        const payload = msg as { type: string; operationId?: string; nonce?: string };
-        if (payload.type === 'PAFA_PROBE_LIVENESS') {
-          return { alive: currentUrl === `${origin}/form-a`, origin, url: currentUrl };
-        }
-        const ack = await handleRuntimeMessage(
-          {
-            type: 'PAFA_CONTENT_ACK',
-            operationId: payload.operationId!,
-            nonce: payload.nonce!,
-            origin,
-            title: 'Form A',
-            readyState: 'complete',
-            visibilityState: 'visible',
-          },
-          {
-            id: EXT_ID,
-            frameId: 0,
-            documentId: 'DOC-FORM-A',
-            origin,
-            tab: { id: tabId, url: currentUrl },
-          },
-        );
-        return { ok: ack.ok };
-      }) as unknown as typeof fakeBrowser.tabs.sendMessage,
-    );
-
-    const checkRes = await handleRuntimeMessage(
-      { type: 'PAFA_CHECK_TAB_CONNECTION' },
-      SIDEPANEL_SENDER,
-    );
-    expect(checkRes.ok && checkRes.status?.state).toBe('connected');
-
-    // Navigate same-origin from /form-a -> /form-b
-    currentUrl = `${origin}/form-b`;
-    await handleTabUpdated(tabId, { status: 'loading', url: currentUrl }, makeTab());
-
-    const afterNavStatus = await handleRuntimeMessage(
-      { type: 'PAFA_GET_TAB_STATUS' },
-      SIDEPANEL_SENDER,
-    );
-    expect(afterNavStatus.ok).toBe(true);
-    if (afterNavStatus.ok) {
-      expect(afterNavStatus.status?.state).toBe('idle');
+  it('rejects former ACKs, replay and duplicate messages regardless of tab, frame or document', async () => {
+    const payload = {type:'PAFA_CONTENT_ACK',operationId:crypto.randomUUID(), nonce:crypto.randomUUID(),
+      origin:snapshot.origin,title:'Fixture',readyState:'complete',visibilityState:'visible'};
+    for (const sender of [
+      {tab:{id:1},frameId:0,documentId:'doc'}, {tab:{id:1},frameId:0,documentId:'doc'},
+      {tab:{id:2},frameId:0,documentId:'doc'}, {tab:{id:1},frameId:1,documentId:'doc'},
+      {tab:{id:1},frameId:0,documentId:'other'},
+    ]) {
+      expect((await handleRuntimeMessage(payload,{...sender,id:EXT_ID,origin:snapshot.origin,url})).ok).toBe(false);
     }
   });
 });

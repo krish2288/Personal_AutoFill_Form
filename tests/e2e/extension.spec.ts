@@ -1,3 +1,4 @@
+import type { browser } from 'wxt/browser';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -263,7 +264,7 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
     }
   });
 
-  test('executes real content-script injection and round-trip handshake on authorized local origin', async () => {
+  async function withLoopbackExtension(run: (context: BrowserContext, extensionId: string, origin: string) => Promise<void>) {
     // Ephemeral test-only manifest copy scoping host_permissions solely to 127.0.0.1
     // because Playwright cannot click Chrome's native toolbar icon to grant activeTab.
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pafa-e2e-'));
@@ -277,11 +278,21 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
     const { context, extensionId } = await launchExtensionContext(tmpDir);
 
     try {
+      await run(context, extensionId, server.baseUrl);
+    } finally {
+      await context.close();
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  test('executes real document-bound scripting round-trip on authorized local origin', async () => {
+    await withLoopbackExtension(async (context, extensionId, origin) => {
       const sidepanel = await context.newPage();
       await sidepanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
 
       const webPage = await context.newPage();
-      await webPage.goto(`${server.baseUrl}/form-a`);
+      await webPage.goto(`${origin}/form-a`);
       await expect(webPage).toHaveTitle('Synthetic Form A');
       await webPage.bringToFront();
 
@@ -303,8 +314,8 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
 
       expect(connectedRes.ok).toBe(true);
       expect(connectedStatus.state).toBe('connected');
-      expect(connectedStatus.report.origin).toBe(server.baseUrl);
-      expect(connectedStatus.report.url).toBe(`${server.baseUrl}/form-a`);
+      expect(connectedStatus.report.origin).toBe(origin);
+      expect(connectedStatus.report.url).toBe(`${origin}/form-a`);
       expect(connectedStatus.report.documentId.length).toBeGreaterThan(0);
       expect(connectedStatus.report.operationId.length).toBeGreaterThan(0);
       expect(connectedStatus.report.title).toBe('Synthetic Form A');
@@ -378,7 +389,7 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
       await expect(sidepanel.getByText('Verified round-trip')).toBeVisible();
 
       // CX-P1-04: Navigate webpage same-origin to Form B -> stale connected state MUST invalidate immediately BEFORE re-check
-      await webPage.goto(`${server.baseUrl}/form-b`);
+      await webPage.goto(`${origin}/form-b`);
       await expect(webPage).toHaveTitle('Synthetic Form B');
       await webPage.bringToFront();
 
@@ -399,7 +410,7 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
       expect(secondCheck.ok).toBe(true);
       expect(secondStatus.state).toBe('connected');
       expect(secondStatus.report.title).toBe('Synthetic Form B');
-      expect(secondStatus.report.url).toBe(`${server.baseUrl}/form-b`);
+      expect(secondStatus.report.url).toBe(`${origin}/form-b`);
       expect(secondStatus.report.documentId).not.toBe(connectedStatus.report.documentId);
       await expect(sidepanel.getByText('Synthetic Form B')).toBeVisible();
 
@@ -410,9 +421,9 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
 
       // CX-P1-03: Concurrent and rapid connection checks across two tabs isolate state cleanly
       const tabOne = await context.newPage();
-      await tabOne.goto(`${server.baseUrl}/form-a`);
+      await tabOne.goto(`${origin}/form-a`);
       const tabTwo = await context.newPage();
-      await tabTwo.goto(`${server.baseUrl}/form-b`);
+      await tabTwo.goto(`${origin}/form-b`);
 
       await tabOne.bringToFront();
       const [rapidFirst, rapidSecond] = await Promise.all([
@@ -434,10 +445,94 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
       expect(
         (tabTwoCheck.status as { report: { title: string } }).report.title,
       ).toBe('Synthetic Form B');
-    } finally {
-      await context.close();
-      await server.close();
-      await fs.rm(tmpDir, { recursive: true, force: true });
-    }
+    });
+  });
+
+  test('preserves the latest published result and releases panel controls across tab switches', async () => {
+    await withLoopbackExtension(async (context, extensionId, origin) => {
+      const panel = await context.newPage();
+      await panel.goto('chrome-extension://' + extensionId + '/sidepanel.html');
+      const other = await context.newPage();
+      await other.goto(origin + '/form-b');
+      const target = await context.newPage();
+      await target.goto(origin + '/form-a');
+      await target.bringToFront();
+      const worker = context.serviceWorkers()[0]!;
+      type Barrier = { entered: Promise<void>; release: () => void };
+      type TestGlobal = typeof globalThis & { __testBarrier: Barrier; chrome: typeof browser };
+      const install = async (method: 'get' | 'executeScript' | 'set') => {
+        await worker.evaluate(method => {
+          const scope = globalThis as TestGlobal;
+          const api = method === 'get' ? scope.chrome.tabs : method === 'set' ? scope.chrome.storage.session : scope.chrome.scripting;
+          const original = Reflect.get(api, method);
+          let signal!: () => void;
+          const entered = new Promise<void>(resolve => { signal = resolve; });
+          let release!: () => void;
+          const wait = new Promise<void>(resolve => { release = resolve; });
+          scope.__testBarrier = {entered, release};
+          Reflect.set(api, method, async (...args: unknown[]) => {
+            if (method === 'executeScript' && (args[0] as {target: {documentIds?: string[]}}).target.documentIds) return Reflect.apply(original, api, args);
+            Reflect.set(api, method, original);
+            signal();
+            await wait;
+            return Reflect.apply(original, api, args);
+          });
+        }, method);
+      };
+      const entered = () => worker.evaluate(() => (globalThis as TestGlobal).__testBarrier.entered);
+      const release = () => worker.evaluate(() => (globalThis as TestGlobal).__testBarrier.release());
+      const check = () => sendExtensionMessage(panel, {type:'PAFA_CHECK_TAB_CONNECTION'});
+      const status = () => sendExtensionMessage(panel, {type:'PAFA_GET_TAB_STATUS'});
+
+      await install('get');
+      const older = check();
+      await entered();
+      const newer = await check();
+      await release();
+      expect((await older).status).toMatchObject({state:'error',reasonCode:'OPERATION_SUPERSEDED'});
+      expect(newer.status).toMatchObject({state:'connected'});
+      expect((await status()).status).toEqual(newer.status);
+
+      // Delay the old storage notification past a new publication. It carries no report.
+      await install('set');
+      await check();
+      await entered();
+      const latest = await check();
+      await release();
+      expect((await status()).status).toEqual(latest.status);
+
+      await install('executeScript');
+      await panel.getByRole('button',{name:'Check Connection',exact:true}).dispatchEvent('click');
+      await entered();
+      await expect(panel.getByRole('button',{name:/^Checking/})).toBeDisabled();
+      await other.bringToFront();
+      await expect(panel.getByText('Ready',{exact:true})).toBeVisible();
+      await release();
+      await expect(panel.getByRole('button',{name:'Check Connection',exact:true})).toBeEnabled();
+      await expect(panel.getByRole('button',{name:'Refresh Status'})).toBeEnabled();
+
+      // A browser API may finish after the deadline. The controls and report must recover first.
+      await install('executeScript');
+      await panel.getByRole('button',{name:'Check Connection',exact:true}).dispatchEvent('click');
+      await entered();
+      await expect(panel.getByText('Connection Error',{exact:true})).toBeVisible({timeout: 10000});
+      await expect(panel.getByRole('button',{name:'Check Connection',exact:true})).toBeEnabled();
+      await release();
+      expect((await status()).status).toMatchObject({state:'error',reasonCode:'CONTENT_SCRIPT_TIMEOUT'});
+
+      // Stop the worker with an outstanding native request. Its successor starts with no owner.
+      await install('executeScript');
+      const interrupted = check().then(() => undefined, () => undefined);
+      await entered();
+      const session = await context.newCDPSession(panel);
+      const {targetInfos} = await session.send('Target.getTargets');
+      const extensionWorker = targetInfos.find(t => t.type === 'service_worker' && t.url === worker.url());
+      expect(extensionWorker).toBeDefined();
+      await session.send('Target.closeTarget',{targetId:extensionWorker!.targetId});
+      await session.detach();
+      await interrupted;
+      await target.bringToFront();
+      expect((await status()).status).toMatchObject({state:'idle'});
+    });
   });
 });

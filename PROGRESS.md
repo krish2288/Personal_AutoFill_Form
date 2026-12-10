@@ -1,7 +1,11 @@
 # PROGRESS.md — PAFA Current Project State
 
-**Current Phase:** Phase 1.1 — Security Hardening & Defect Repair (**Implemented & Automated-Tested**)  
-**Next Authorized Phase:** **STOP — Pending Independent Codex Retest + Manual Retail Chrome/Edge Smoke Verification + Project Owner Approval for Phase 2.**
+**Current phase:** Phase 1.2 repairs implemented and regression-tested.
+**Next gate:** Independent Antigravity retest and manual retail Chrome/Edge smoke verification, followed by Project Owner approval for Phase 2.
+
+- [x] Repaired operation ordering, navigation/timeout handling, sender boundaries, launch diagnostics and Side Panel busy state. Updated vault specification only.
+- [x] Passed 41 unit tests, 5 packaged-extension E2E tests, typecheck, lint and both production builds.
+- [ ] Antigravity retest the [Phase 1.2 handover](docs/reviews/PHASE_1_2_CODEX_REPAIR.md), including the delayed-final-validation and tab-switch cases.
 
 ---
 
@@ -31,13 +35,14 @@
 
 ## 2. Pending Tasks (Phase 2 Authorization Gate)
 
-- [ ] **Targeted Independent Retest (OpenAI Codex):** Verify `CX-P1-01`–`CX-P1-07` fixes, vault spec updates in `SECURITY.md`, and regression tests.
+- [x] **Targeted Independent Retest (OpenAI Codex):** [CHANGES REQUIRED](docs/reviews/PHASE_1_1_CODEX_RETEST.md). Storage and URL restriction fixes verified. An older check overwrote a newer result, and tab switching during a check disabled both panel controls. See `BUG_REPORT.md` for per-finding status.
+- [x] **Phase 1.1 follow-up implemented in Phase 1.2:** Correct result publication ordering and panel busy-state ownership, retest the remaining handshake, sender and launch findings, and resolve the vault design requirements recorded in the retest.
 - [ ] **Manual Retail Browser Smoke Check (`MANUAL VERIFICATION REQUIRED`):** Load unmodified `.output/chrome-mv3` & `.output/edge-mv3` in isolated retail Chrome/Edge profiles to verify native toolbar icon click -> Side Panel drawer -> `activeTab` Check Connection -> same-origin/cross-origin navigation -> tab switch/close -> restricted URL handling.
 - [ ] **Phase 2 (Not Started — Requires Approval):** Encrypted IndexedDB vault (`idb` + Web Crypto AES-256-GCM + calibrated PBKDF2-SHA256 Passphrase Mode), Multi-Profile CRUD, Answer Bank, PDF (`pdfjs-dist`) & DOCX (`mammoth`) local résumé import + Staging Review.
 
 ---
 
-## 3. Last Verified State (2026-12-10)
+## 3. Historical Phase 1.1 State (2026-12-10)
 
 - **Environment:** Windows 11, Node `v24.14.1`, npm `11.11.0`, Python `3.14.3`, Chromium `159.0.8154.6`.
 - **Builds:** `.output/chrome-mv3` and `.output/edge-mv3` built cleanly (`557.46 kB` each), identical least-privilege manifests (`activeTab`, `scripting`, `storage`, `sidePanel`).

@@ -164,58 +164,6 @@ export const TrustedUiRequestSchema = z.discriminatedUnion('type', [
 
 export type TrustedUiRequest = z.infer<typeof TrustedUiRequestSchema>;
 
-/** Messages accepted strictly from an authorized tab's top-frame injected content script. */
-export const ContentScriptMessageSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      type: z.literal('PAFA_CONTENT_ACK'),
-      operationId: z.string().uuid(),
-      nonce: z.string().uuid(),
-      origin: z.string().min(1).max(512),
-      title: z.string().max(300),
-      readyState: z.enum(['loading', 'interactive', 'complete']),
-      visibilityState: z.string().max(32),
-    })
-    .strict(),
-]);
-
-export type ContentScriptMessage = z.infer<typeof ContentScriptMessageSchema>;
-
-/** Messages sent from Service Worker to the injected content script. */
-export const BackgroundToContentMessageSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      type: z.literal('PAFA_PING_CONTENT'),
-      operationId: z.string().uuid(),
-      nonce: z.string().uuid(),
-      expectedOrigin: z.string().min(1).max(512),
-      expectedDocumentId: z.string().min(1).max(128),
-      issuedAt: z.number().int().nonnegative(),
-      expiresAt: z.number().int().nonnegative(),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('PAFA_PROBE_LIVENESS'),
-      expectedDocumentId: z.string().min(1).max(128),
-    })
-    .strict(),
-]);
-
-export type BackgroundToContentMessage = z.infer<typeof BackgroundToContentMessageSchema>;
-
-export const BackgroundToUiEventSchema = z
-  .object({
-    type: z.literal('PAFA_TAB_CONTEXT_CHANGED'),
-    tabId: z.number().int().nonnegative().optional(),
-    reason: z
-      .enum(['tab_activated', 'tab_updated', 'tab_removed', 'launch_diagnostic'])
-      .optional(),
-  })
-  .strict();
-
-export type BackgroundToUiEvent = z.infer<typeof BackgroundToUiEventSchema>;
-
 export const PrivacySnapshotSchema = z
   .object({
     permissions: z.array(z.string()),
@@ -238,7 +186,6 @@ export const ServiceWorkerResponseSchema = z.discriminatedUnion('ok', [
       privacy: PrivacySnapshotSchema.optional(),
       theme: ThemeModeSchema.optional(),
       launchDiagnostic: LaunchDiagnosticSchema.nullable().optional(),
-      accepted: z.boolean().optional(),
     })
     .strict(),
   z

@@ -11,8 +11,6 @@ export class PafaError extends Error {
 }
 
 export function toErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message.slice(0, 300);
-  }
-  return 'An unexpected error occurred.';
+  if (error instanceof Error && /user gesture/i.test(error.message)) return 'A user gesture is required.';
+  return 'The browser could not complete the requested operation.';
 }

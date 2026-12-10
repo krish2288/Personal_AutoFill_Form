@@ -60,9 +60,9 @@ export function App() {
           setPrivacyError(parsed.data.message);
         }
       })
-      .catch((err) => {
+      .catch(() => {
         if (!active) return;
-        setPrivacyError(err instanceof Error ? err.message : 'Unable to load privacy snapshot.');
+        setPrivacyError('Unable to load privacy snapshot.');
       });
     return () => {
       active = false;

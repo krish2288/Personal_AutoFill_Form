@@ -1,12 +1,11 @@
+import { invalidateTab } from './connections';
 import { browser } from 'wxt/browser';
 import { toErrorMessage } from '../shared/errors';
-import type { BackgroundToUiEvent, LaunchDiagnostic } from '../shared/messages';
+import type { LaunchDiagnostic } from '../shared/messages';
 import { evaluateUrlScriptability } from '../shared/permissions';
 import {
-  cancelPendingOperationsForTab,
   clearAuthorizedTab,
   clearLaunchDiagnostic,
-  clearTabConnectionStatus,
   ensureTrustedStorageAccessLevels,
   getAuthorizedTab,
   recordAuthorizedTab,
@@ -16,15 +15,6 @@ import {
 export interface ActionClickOutcome {
   opened: boolean;
   diagnostic?: LaunchDiagnostic;
-}
-
-function broadcastTabContextChanged(event: Omit<BackgroundToUiEvent, 'type'>): void {
-  void browser.runtime
-    .sendMessage({
-      type: 'PAFA_TAB_CONTEXT_CHANGED',
-      ...event,
-    } satisfies BackgroundToUiEvent)
-    .catch(() => undefined);
 }
 
 /**
@@ -42,12 +32,9 @@ export async function handleActionClicked(
         : null;
 
   // Trigger sidePanel.open synchronously before awaiting storage so Chrome's user gesture is preserved
-  const openPromise = openTarget
-    ? browser.sidePanel.open(openTarget)
-    : Promise.reject(new Error('No windowId or tabId was provided by the browser toolbar event.'));
-
   try {
-    await openPromise;
+    if (!openTarget) throw new Error('Missing launch target');
+    await browser.sidePanel.open(openTarget);
   } catch (err) {
     const diagnostic: LaunchDiagnostic = {
       code: 'SIDEPANEL_OPEN_FAILED',
@@ -66,11 +53,6 @@ export async function handleActionClicked(
     } catch (storageErr) {
       console.error('[PAFA] Could not persist launch diagnostic:', toErrorMessage(storageErr));
     }
-
-    broadcastTabContextChanged({
-      tabId: typeof tab.id === 'number' ? tab.id : undefined,
-      reason: 'launch_diagnostic',
-    });
     return { opened: false, diagnostic };
   }
 
@@ -92,11 +74,6 @@ export async function handleActionClicked(
   } catch (err) {
     console.error('[PAFA] Post-launch storage update failed:', toErrorMessage(err));
   }
-
-  broadcastTabContextChanged({
-    tabId: typeof tab.id === 'number' ? tab.id : undefined,
-    reason: 'tab_activated',
-  });
   return { opened: true };
 }
 
@@ -113,14 +90,12 @@ export async function handleTabUpdated(
     return;
   }
 
+  invalidateTab(tabId);
   try {
     const isolation = await ensureTrustedStorageAccessLevels();
     if (isolation.state !== 'enforced') {
       return;
     }
-
-    await cancelPendingOperationsForTab(tabId, 'Navigation interrupted active connectivity check.');
-    await clearTabConnectionStatus(tabId);
 
     const existingAuth = await getAuthorizedTab(tabId);
     if (existingAuth) {
@@ -133,21 +108,16 @@ export async function handleTabUpdated(
   } catch (err) {
     console.error('[PAFA] Tab navigation cleanup failed:', toErrorMessage(err));
   }
-
-  broadcastTabContextChanged({ tabId, reason: 'tab_updated' });
 }
 
 export async function handleTabRemoved(tabId: number): Promise<void> {
+  invalidateTab(tabId);
   try {
     const isolation = await ensureTrustedStorageAccessLevels();
     if (isolation.state === 'enforced') {
-      await cancelPendingOperationsForTab(tabId, 'Tab was closed.');
-      await clearTabConnectionStatus(tabId);
       await clearAuthorizedTab(tabId);
     }
   } catch (err) {
     console.error('[PAFA] Tab removal cleanup failed:', toErrorMessage(err));
   }
-
-  broadcastTabContextChanged({ tabId, reason: 'tab_removed' });
 }

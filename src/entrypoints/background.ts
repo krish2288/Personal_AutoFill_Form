@@ -26,16 +26,6 @@ export default defineBackground(() => {
     void handleActionClicked(tab);
   });
 
-  browser.tabs.onActivated.addListener((activeInfo) => {
-    void browser.runtime
-      .sendMessage({
-        type: 'PAFA_TAB_CONTEXT_CHANGED',
-        tabId: activeInfo.tabId,
-        reason: 'tab_activated',
-      })
-      .catch(() => undefined);
-  });
-
   browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     void handleTabUpdated(tabId, changeInfo, tab);
   });

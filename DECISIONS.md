@@ -47,12 +47,12 @@ Phase 1 independent review returned **CHANGES REQUIRED** (`CX-P1-01`–`CX-P1-07
 - **Rationale:** WXT's `registration: 'runtime'` automatically adds `matches` to `host_permissions`, which would violate Phase 1's strict no-host-permissions policy. Setting `publicDir: 'src/public'` is required in WXT v0.20+ when `srcDir: 'src'` is used so manifest icons copy to build output.
 
 ### `ADR-009`: Fail-Closed `TRUSTED_CONTEXTS` Storage Gate (`CX-P1-01`, Phase 1.1)
-- **Status:** Implemented (Pending Independent Retest)
+- **Status:** Implemented and independently verified for Phase 1.1.
 - **Choice:** `ensureTrustedStorageAccessLevels()` MUST verify both `storage.local.setAccessLevel` and `storage.session.setAccessLevel` exist and resolve cleanly via a single deduplicated in-flight promise (`uninitialized | enforced | unavailable | failed`). All protected storage helpers and message handlers gate on `enforced` (`assertProtectedStorageReady()` / `STORAGE_ISOLATION_FAILED`), never caching stale `true` on error.
 - **Rationale:** Missing or partial `setAccessLevel` enforcement in MV3 leaves `storage.local` readable from extension content scripts (`TRUSTED_AND_UNTRUSTED_CONTEXTS` default). Failing closed ensures future vault and session operations never run without verified storage isolation.
 
 ### `ADR-010`: Document-Bound (`documentId`), Operation-Scoped Handshake & Strict Role Authorization (`CX-P1-02`–`CX-P1-05`, Phase 1.1)
-- **Status:** Implemented (Pending Independent Retest)
+- **Status:** Independent retest identified remaining gaps in result ordering, deadline coverage, and background sender identification. See the [Phase 1.1 retest](docs/reviews/PHASE_1_1_CODEX_RETEST.md).
 - **Choice:** Retain the real `tabs.sendMessage` + `PAFA_CONTENT_ACK` runtime round-trip while binding each check to a unique `operationId`, `nonce`, `tabId`, `frameId: 0`, `InjectionResult.documentId`, `expectedOrigin`, and explicit `expiresAt` deadline. Target `tabs.sendMessage` with `{ frameId: 0, documentId }`, serialize per-tab/session updates via mutex with bounded history (`MAX_PENDING_OPERATIONS = 24`), invalidate document connectivity on `tabs.onUpdated` (`status === 'loading'` or URL change) and `PAFA_PROBE_LIVENESS`, and enforce role-based message allowlists between `/sidepanel.html`, `/dashboard.html`, and top-frame content scripts.
 - **Rationale:** Preserves true end-to-end runtime messaging verification while closing challenge-sharing races, cross-document/same-origin stale state, and extension-path privilege escalation within `minimum_chrome_version: "120"` (`documentId` Chrome 106+).
 
@@ -61,6 +61,12 @@ Phase 1 independent review returned **CHANGES REQUIRED** (`CX-P1-01`–`CX-P1-07
 - **Choice:** Require NFKC Unicode normalization + UTF-8 passphrase encoding, `PBKDF2-SHA256` (`>= 600,000` iterations, 32-byte salt, `kdfParamsVersion: 1`), two-tier `KEK -> DEK` separation wrapped with `AES-256-GCM` + header AAD, unique 12-byte random IVs + canonical record AAD (`storeName|recordId|recordSchemaVersion|dekId`), authoritative `expiresAt` clock checks across SW restarts inside `chrome.storage.session` (with Phase 2 permission review before adding `'alarms'`), cross-window lock synchronization, and atomic single-transaction IndexedDB mutations for passphrase changes, backups, and migrations.
 
 ---
+
+### ADR-012
+
+Phase 1.2 supersedes ADR-008 and the connectivity protocol in ADR-010. Use Chrome-provided isolated-world injection results and document targeting. Eliminate the content-script listener and persisted pending/status records. Worker-local ownership permits synchronous final publication. Service worker replacement deliberately requires a fresh check. A session change hint triggers a fresh UI query and carries no result. Chrome remains the authority for tab access. [Chrome scripting](https://developer.chrome.com/docs/extensions/reference/api/scripting) and [Chrome sender metadata](https://developer.chrome.com/docs/extensions/reference/api/runtime#type-MessageSender).
+
+ADR-011 now incorporates the per-key reservation budget, revision-checked staging/commit, lock epoch and memory-lifetime requirements in SECURITY.md sections 3.3 to 3.5. The vault is specification-only.
 
 ## Part B: Resolved Project Owner Decisions (`OD-001`–`OD-007`)
 

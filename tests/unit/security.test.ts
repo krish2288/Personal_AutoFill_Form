@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyMessageSender,
   isMessageTypeAuthorizedForRole,
-  isTrustedBackgroundSender,
   sanitizeDocumentText,
 } from '../../src/shared/security';
 
@@ -157,24 +156,10 @@ describe('classifyMessageSender & role authorization', () => {
     }
   });
 
-  it('verifies background sender identity and rejects content-script tabs', () => {
-    expect(
-      isTrustedBackgroundSender(
-        { id: OWN_ID, origin: EXT_ORIGIN, url: `${EXT_ORIGIN}/background.js` },
-        OWN_ID,
-      ),
-    ).toBe(true);
-    expect(isTrustedBackgroundSender({ id: OWN_ID }, OWN_ID)).toBe(true);
-
-    expect(
-      isTrustedBackgroundSender(
-        { id: OWN_ID, tab: { id: 5 }, origin: 'https://example.com' },
-        OWN_ID,
-      ),
-    ).toBe(false);
-    expect(
-      isTrustedBackgroundSender({ id: 'foreign-ext', origin: EXT_ORIGIN }, OWN_ID),
-    ).toBe(false);
+  it('rejects an ID-only sender and the worker script as UI endpoints', () => {
+    for (const sender of [{id: OWN_ID}, {id: OWN_ID, url: EXT_ORIGIN + '/background.js', origin: EXT_ORIGIN}]) {
+      expect(classifyMessageSender(sender, OWN_ID).kind).toBe('rejected');
+    }
   });
 });
 
