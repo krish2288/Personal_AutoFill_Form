@@ -3,19 +3,11 @@ import { browser } from 'wxt/browser';
 import { Button, Card, StatusPill } from '../../components/ui/Primitives';
 import {
   ServiceWorkerResponseSchema,
+  type DashboardRoute,
   type PrivacySnapshot,
   type ThemeMode,
 } from '../../shared/messages';
 import { useThemeMode } from '../../shared/theme';
-
-type DashboardRoute =
-  | 'overview'
-  | 'profiles'
-  | 'resume'
-  | 'answer-bank'
-  | 'history'
-  | 'settings'
-  | 'privacy';
 
 const NAV_ITEMS: ReadonlyArray<{ id: DashboardRoute; label: string; phaseBadge?: string }> = [
   { id: 'overview', label: 'Overview' },
@@ -34,7 +26,7 @@ function parseInitialRoute(): DashboardRoute {
 }
 
 export function App() {
-  const { theme, updateTheme } = useThemeMode();
+  const { theme, updateTheme, themeError } = useThemeMode();
   const [route, setRoute] = useState<DashboardRoute>(parseInitialRoute);
   const [privacy, setPrivacy] = useState<PrivacySnapshot | null>(null);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
@@ -109,7 +101,7 @@ export function App() {
                         type="button"
                         onClick={() => selectRoute(item.id)}
                         aria-current={active ? 'page' : undefined}
-                        className={`flex min-h-9 w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors ${
+                        className={`flex min-h-9 w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-medium ${
                           active
                             ? 'bg-[var(--pafa-accent)] text-[var(--pafa-accent-fg)]'
                             : 'text-[var(--pafa-text-primary)] hover:bg-[var(--pafa-bg-subtle)]'
@@ -236,6 +228,11 @@ export function App() {
                       ),
                     )}
                   </div>
+                  {themeError && (
+                    <p className="mt-2 text-xs text-[var(--pafa-error-fg)]" role="alert">
+                      {themeError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="border-t border-[var(--pafa-border)] pt-4">
@@ -287,7 +284,7 @@ export function App() {
                     {privacy
                       ? privacy.storageAccessLevelEnforced
                         ? 'Enforced: TRUSTED_CONTEXTS (content scripts cannot read extension storage)'
-                        : 'Pending service worker initialization'
+                        : `Blocked (${privacy.storageIsolation.state}): ${privacy.storageIsolation.reason ?? 'Required TRUSTED_CONTEXTS isolation could not be enforced.'}`
                       : 'Loading…'}
                   </dd>
                 </div>

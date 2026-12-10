@@ -1,7 +1,7 @@
 # SECURITY.md — PAFA Security & Privacy Architecture
 
-**Status:** Phase 0 Approved + Phase 1 Vault Specification Prepared (2026-12-10)  
-**Security Posture:** Local-first, zero-telemetry, defense-in-depth across untrusted web renderers
+**Status:** Phase 1.1 Hardened Baseline + Refined Phase 2 Vault Specification (2026-12-10)  
+**Security Posture:** Local-first, zero-telemetry, fail-closed storage isolation, and defense-in-depth across untrusted web renderers
 
 ---
 
@@ -12,7 +12,7 @@
 | **Host Web Page & DOM** | **Untrusted** | XSS via page labels/values, hidden prompt-injection text, DOM clobbering (`window` named items), clickjacking, hostile form scripts. | Never `innerHTML`/`eval` page text; sanitize/bound extracted text lengths; frame AI inputs as untrusted data; ignore hidden (`display:none` / `aria-hidden`) directive text for AI prompts; never touch payment/auth/CAPTCHA controls. |
 | **Content Script (`ISOLATED` world)** | **Partially Untrusted** (same renderer process as page; side-channel/renderer compromise risk per Chrome docs) | Compromised renderer reading profile vault, requesting arbitrary URLs, or spoofing sensitive actions. | Content scripts hold **zero** profile/vault data, keys, or API credentials. Receive only explicitly authorized action payloads (in Phase 1: ping/connectivity verification only). |
 | **Service Worker & Extension Pages** | **Trusted (`chrome-extension://<id>`)** | Forged messages from content scripts/external pages, SW idle state loss, XSS in extension UI. | Validate `MessageSender` (`sender.id === chrome.runtime.id`, validate `sender.tab`, `sender.frameId`, `sender.documentId`, `sender.origin`), enforce Zod schema validation on all messages, disallow `externally_connectable`, strict MV3 CSP (`script-src 'self'; object-src 'self'`). |
-| **Local Storage (`chrome.storage` / Future IndexedDB)** | **Local Device At-Rest** | Plaintext inspection of local Chrome profile disk files; content script reading `chrome.storage.local`. | Call `chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })` in Phase 1; store Phase 2+ sensitive profiles, answer banks, résumé binaries, and API keys encrypted (`AES-256-GCM`) in extension-origin **IndexedDB**. |
+| **Local Storage (`chrome.storage` / Future IndexedDB)** | **Local Device At-Rest** | Plaintext inspection of local Chrome profile disk files; content script reading `chrome.storage.local` or `session`. | Fail-closed `setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })` required on **both** `chrome.storage.local` and `chrome.storage.session` before protected storage/routing operations run; store Phase 2+ sensitive profiles, answer banks, résumé binaries, and API keys encrypted (`AES-256-GCM`) in extension-origin **IndexedDB**. |
 | **Optional External AI APIs (Later Phases)** | **External Third-Party (Opt-In)** | Accidental PII/secret exfiltration, billing misuse, prompt injection execution. | Disabled by default; explicit consent banner; per-request data minimization; HTTPS only (`http://localhost` / `127.0.0.1` allowed only for local Ollama). |
 
 ---
@@ -26,55 +26,67 @@
 
 ---
 
-## 3. Encrypted Vault Architecture Specification (Prepared for Phase 2 Implementation)
+## 3. Encrypted Vault Architecture Specification (Refined for Phase 2 — Specification Only)
 
-*Note: Phase 1 does **not** store personal user information or implement partial/insecure vault shortcuts. Full cryptographic vault implementation occurs in Phase 2 according to this specification.*
+*Note: Phase 1 / Phase 1.1 do **not** store personal user information or implement the encrypted vault yet. All operations reading/writing protected storage are already gated behind fail-closed `assertProtectedStorageReady()` checks (`CX-P1-01`). Full cryptographic implementation begins only when Phase 2 is authorized.*
 
-### 3.1 Cryptographic Primitives (`Web Crypto API` / `crypto.subtle`)
-- **Authenticated Encryption:** `AES-256-GCM` (`{ name: 'AES-GCM', iv, additionalData }`).
-  - Every encryption operation MUST generate a fresh **96-bit (12-byte) cryptographically secure random nonce/IV** via `crypto.getRandomValues(new Uint8Array(12))`. Nonce reuse with the same key is strictly prohibited.
-  - Bind **Additional Authenticated Data (AAD)** (e.g., `vaultSchemaVersion`, `recordType`, `recordId`) to prevent ciphertext substitution across record types.
-- **Passphrase-Based Key Derivation (`OD-001` Default Model):**
-  - Primary algorithm: `PBKDF2` with `SHA-256` (`crypto.subtle.deriveKey`).
-  - Unique **128-bit (16-byte) CSPRNG salt** per vault (`crypto.getRandomValues`).
-  - **Versioned KDF Parameters Stored With Vault Header:**
-    ```json
-    {
-      "vaultFormatVersion": 1,
-      "kdf": {
-        "algorithm": "PBKDF2",
-        "hash": "SHA-256",
-        "iterations": 600000,
-        "saltB64": "..."
-      },
-      "cipher": "AES-256-GCM"
-    }
-    ```
-  - **KDF Cost Calibration (Phase 2 Task):** Benchmark on the target Windows 11 / Ryzen 5 5600H / 8 GB RAM host to confirm `>= 600,000` PBKDF2-SHA256 iterations complete within acceptable interactive unlock latency (~150–400 ms) without starving the extension UI.
-- **Two-Tier Key Hierarchy (KEK -> DEK):**
-  - Passphrase + salt derives a **Key Encryption Key (KEK)** (`AES-KW` or `AES-GCM` key-wrapping).
-  - A random 256-bit **Data Encryption Key (DEK)** is generated once per vault and encrypted/wrapped by the KEK.
-  - **Benefit:** Changing the user's passphrase re-wraps only the DEK without needing to re-encrypt every stored résumé binary and profile record; rotated KDF parameters only require re-wrapping the DEK on unlock.
+### 3.1 Passphrase Policy, Encoding & Key Derivation (`OD-001` Default Model)
+- **Encoding & Normalization:** Passphrases MUST be normalized with Unicode **NFKC** (`passphrase.normalize('NFKC')`) and UTF-8 encoded via `new TextEncoder().encode(normalized)` before feeding `crypto.subtle.importKey('raw', ..., 'PBKDF2', false, ['deriveKey'])`. Interior spaces are preserved; minimum passphrase length (`>= 12` characters; reject whitespace-only or trivially empty inputs) is enforced at creation/change time.
+- **KDF Algorithm & Versioned Parameters:**
+  - `PBKDF2` with `SHA-256` (`kdfParamsVersion: 1`).
+  - Baseline floor: **`iterations >= 600000`** (OWASP PBKDF2-HMAC-SHA256 recommendation), calibrated on initial vault creation so cost stays >= 600,000 without exceeding ~500 ms interactive unlock budget on the target Ryzen 5 5600H / 8 GB RAM host.
+  - Stored parameters MUST never silently downgrade below `600,000`; future KDF bumps (`kdfParamsVersion: 2`) migrate atomically upon successful unlock.
+- **Random Salt Format:**
+  - **256-bit (32-byte)** cryptographically secure random salt via `crypto.getRandomValues(new Uint8Array(32))`, serialized as Base64 (`saltB64`) in the unencrypted `vault_header` record. Fresh salt MUST be generated on vault creation, passphrase change, and every encrypted backup export.
 
-### 3.2 Unlock, Lock & Session-Key Lifecycle
-1. **Locked State (Default on Browser Launch / Reload):** Only the public vault header (salt, versioned KDF params) and encrypted ciphertext blobs reside in IndexedDB. No DEK exists in `chrome.storage.session` or worker memory.
-2. **Unlock:** User enters passphrase in trusted Side Panel or Dashboard -> `PBKDF2` derives KEK -> unwraps DEK -> stores session DEK material strictly in **`chrome.storage.session`** (memory-only, never persisted to disk, default `TRUSTED_CONTEXTS` — explicitly asserted via `setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })`).
-3. **Service Worker Restart Resilience:** Because MV3 service workers terminate after ~30s idle, the SW retrieves the active session DEK from `chrome.storage.session` on demand while the vault remains unlocked—never from content scripts or disk storage.
-4. **Automatic Locking:** Configurable inactivity timeout (e.g., 15 / 30 / 60 min via `chrome.alarms`) and explicit **"Lock Vault"** button immediately clear `chrome.storage.session` and wipe in-memory key references.
-5. **No Insecure Auto-Unlock:** Passphrases and raw keys are NEVER stored in `chrome.storage.local`, `localStorage`, or IndexedDB plaintext. If any optional convenience mode is ever evaluated later (`OD-001`), it must be explicitly differentiated and never represented as equivalent to passphrase encryption.
+### 3.2 Two-Tier Key Hierarchy (KEK / DEK Separation) & Authenticated Wrapping Format
+- **KEK (Key Encryption Key):** Derived deterministically from `(passphrase, salt, iterations)` via Web Crypto `PBKDF2` as a non-extractable 256-bit `AES-GCM` `CryptoKey` (`extractable: false`, usages `['wrapKey', 'unwrapKey']` or `['encrypt', 'decrypt']`).
+- **DEK (Data Encryption Key):** A randomly generated 256-bit `AES-GCM` key (`crypto.getRandomValues(new Uint8Array(32))` or `generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])`) with a unique `dekId` UUID and `keyVersion: 1`.
+- **Authenticated DEK Wrapping Format (`wrappedDek`):**
+  - Wrap DEK with KEK using **`AES-256-GCM`** (`wrapKey('raw', dek, kek, { name: 'AES-GCM', iv: wrapIv, additionalData: headerAad, tagLength: 128 })`).
+  - `wrapIv`: unique 96-bit (12-byte) CSPRNG IV generated on every wrap/re-wrap.
+  - `headerAad`: canonical UTF-8 JSON bytes binding `{ vaultFormatVersion: 1, vaultId, dekId, keyVersion, kdfAlgorithm: 'PBKDF2', kdfHash: 'SHA-256', iterations, kdfParamsVersion: 1, saltB64, wrapIvB64 }` so any modification to salt, KDF iterations, version, or vault ID fails GCM tag verification.
+  - **Ciphertext & Auth Tag Format:** Standard Web Crypto AES-GCM output buffer (`ciphertext || 128-bit authentication tag`), stored as Base64 (`wrappedDekB64`) in IndexedDB `vault_header`.
 
-### 3.3 Encrypted Backup, Recovery, Deletion & Migration
-- **Encrypted Backups (`.pafa-backup`):** Standalone JSON envelope containing `vaultFormatVersion`, fresh random salt, versioned KDF parameters, IV, AAD, and `AES-256-GCM` ciphertext of exported profiles/answer bank. Importing requires the backup's passphrase.
-- **Plaintext JSON Exports:** Require an explicit risk confirmation dialog; never include optional AI API keys by default.
-- **Recovery Limitation:** Local-first zero-knowledge design means **forgotten passphrases cannot be recovered** by PAFA. Onboarding must display an explicit passphrase recovery notice and encourage periodic encrypted backups.
-- **Secure Deletion & Migration:**
-  - One-click **Wipe Vault** clears `chrome.storage.session`, `chrome.storage.local`, and deletes the IndexedDB database (`indexedDB.deleteDatabase`).
-  - Schema migrations increment `vaultFormatVersion`, run inside an explicit unlock session, validate migrated payloads with Zod, and keep rollback safety before committing.
+### 3.3 Record Encryption, IV Uniqueness & Additional Authenticated Data (AAD)
+- **Cipher & Tag:** All encrypted IndexedDB records and backup payloads use `AES-256-GCM` with `tagLength: 128`.
+- **IV Generation & Uniqueness Requirements:**
+  - Every `encrypt()` call MUST generate a fresh **96-bit (12-byte) IV** via `crypto.getRandomValues(new Uint8Array(12))` stored alongside the envelope (`ivB64`).
+  - Reusing an `(key, iv)` pair is strictly forbidden. Track a monotonic `recordWriteCounter` in vault metadata; if a single DEK approaches NIST SP 800-38D random-IV birthday bounds (conservatively capped well below $2^{32}$ writes, e.g., triggering DEK rotation prompt/auto-rotation on bulk restore/migration), rotate `dekId` cleanly.
+- **Authenticated Record Envelope & Binding (AAD):**
+  - Envelope schema: `{ envelopeVersion: 1, alg: 'AES-256-GCM', dekId, keyVersion, storeName, recordId, recordSchemaVersion, ivB64, ciphertextAndTagB64 }`.
+  - Every record encryption/decryption MUST pass canonical UTF-8 `additionalData`: `pafa:v1|${storeName}|${recordId}|${recordSchemaVersion}|${dekId}` so an attacker with write access to IndexedDB cannot swap ciphertexts across stores (e.g., moving an answer record into a profile slot), change `recordId`, or downgrade `recordSchemaVersion`.
+- **Vault Format Versioning:**
+  - Root `vault_header` stores `vaultFormatVersion: 1`, `minCompatibleReaderVersion: 1`, `createdAt`, `updatedAt`, `kdf`, `wrappedDek`, and `migrationState: 'clean' | 'in_progress'`.
 
-### 3.4 Explicit Threat-Model Limitations
-- **Compromised OS / Active Browser Session While Unlocked:** While the vault is unlocked in `chrome.storage.session`, malware running under the same OS user with access to browser memory or DevTools inspection of extension pages could read unlocked session material. Auto-lock timers minimize exposure windows.
-- **Compromised Host Renderer Process:** Content scripts execute in the webpage renderer process; therefore, PAFA never passes the vault, DEK, or unapproved profile fields to content scripts.
-- **Keylogging / Malicious Browser Extensions:** Browser extensions cannot defend against OS-level keyloggers or malicious peer extensions granted broad browser debugging privileges.
+### 3.4 Unlock, Auto-Lock, Service Worker Restarts & Multi-Window Synchronization
+- **Locked State (Default):** Only `vault_header` (public salt, KDF params, wrapped DEK) and encrypted record envelopes exist in IndexedDB. Zero plaintext DEK or KEK material exists anywhere on disk or in `chrome.storage.session`.
+- **Session-Key Lifetime & MV3 Storage Constraints:**
+  - Because `chrome.storage.session` JSON-serializes values (`CryptoKey` objects cannot be JSON-serialized cleanly) and IndexedDB persists to disk, an unlocked session stores a session-scoped active DEK payload strictly inside **`chrome.storage.session`** (memory-only in browser RAM, never persisted to disk, locked via fail-closed `TRUSTED_CONTEXTS` check in `CX-P1-01`) paired with `{ unlockedAt, expiresAt, unlockEpoch }`—NEVER in `chrome.storage.local` or IndexedDB.
+  - Locking, browser shutdown, extension disable/reload, or TTL expiration immediately removes all session key material (`chrome.storage.session.remove(...)`) and clears any in-worker memory variables.
+- **Auto-Lock & Service Worker Restart Behavior:**
+  - Never rely solely on in-memory `setTimeout` timers for auto-lock because Chrome terminates idle MV3 Service Workers (~30 s).
+  - Authoritative enforcement checks `Date.now() >= sessionState.expiresAt` on **every** SW wakeup and before **every** vault read/write/decrypt operation; expired sessions fail closed and purge `storage.session` immediately.
+  - Background periodic lock sweep via `chrome.alarms` (requires explicit Phase 2 manifest permission evaluation/approval for `'alarms'`, NOT declared in Phase 1).
+- **Cross-Window Lock Synchronization:**
+  - Open extension UI views (`sidepanel.html` and all `dashboard.html` tabs) listen to `browser.storage.onChanged` (`areaName === 'session'`) AND validated background `PAFA_VAULT_STATE_CHANGED` events (origin/role-checked per `CX-P1-05`).
+  - Whenever `lock` triggers, TTL expires, or `unlockEpoch` changes, every open Dashboard and Side Panel immediately purges in-memory React plaintext state and renders the locked prompt.
+
+### 3.5 Atomic Mutations, Passphrase Changes, Backups & Failure Handling
+- **Atomic Passphrase Change:**
+  1. Verify current passphrase by unwrapping the DEK with current KEK; if `OperationError`, abort immediately without touching `vault_header`.
+  2. Derive new KEK using a brand-new 32-byte salt and target `iterations` (`>= 600,000`), re-wrap the existing DEK (or optionally rotate DEK across records) with a fresh 12-byte `wrapIv` and updated `headerAad`.
+  3. Commit updated `vault_header` inside a single atomic IndexedDB `readwrite` transaction (rollback cleanly on abort/error).
+- **Atomic Backup Import / Restore & Migration Recovery:**
+  - Encrypted `.pafabak` export envelope contains `{ formatVersion: 1, exportId, kdf, wrapIvB64, saltB64, payloadIvB64, ciphertextAndTagB64 }` with full header AAD authentication.
+  - Restore decrypts and Zod-validates the **entire** backup payload in memory *before* opening a single multi-store IndexedDB `readwrite` transaction (`transaction.onabort` rolls back all stores atomically on mid-write crash/tab close).
+  - Schema migrations increment `vaultFormatVersion` inside a single atomic transaction (or write versioned shadow records + atomic header version flip with `migrationState` recovery check on startup so interrupted migrations never leave mixed-schema corrupted data).
+- **Wrong Passphrase & Tamper Handling:**
+  - Web Crypto `AES-GCM` tag failure (`OperationError`) MUST fail closed, never expose partial decrypted bytes, reset/retain locked state, and apply progressive in-session retry backoff after consecutive failures without writing PII or passphrase hints to storage/logs.
+- **Explicit Threat-Model Limitations:**
+  - Client-side `AES-256-GCM` protects at-rest IndexedDB files against offline disk inspection, webpage scripts, and (via `TRUSTED_CONTEXTS`) extension content scripts.
+  - It **cannot** protect secrets while the vault is actively unlocked against malicious OS root/user processes inspecting live Chrome RAM, OS keyloggers capturing the passphrase on entry, or DevTools attached by a local attacker to trusted extension pages.
+  - Zero-knowledge local-only storage means forgotten passphrases cannot be recovered by PAFA.
 
 ---
 

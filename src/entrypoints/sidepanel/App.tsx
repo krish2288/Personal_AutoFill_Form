@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { Button, Card, StatusPill, type Tone } from '../../components/ui/Primitives';
-import { ServiceWorkerResponseSchema, type ConnectionStatus } from '../../shared/messages';
+import {
+  ServiceWorkerResponseSchema,
+  type ConnectionStatus,
+  type LaunchDiagnostic,
+} from '../../shared/messages';
+import {
+  isTrustedBackgroundSender,
+  parseBackgroundToUiEvent,
+  type SenderContext,
+} from '../../shared/security';
 import { useThemeMode } from '../../shared/theme';
 
 function getToneAndLabel(status: ConnectionStatus): { tone: Tone; label: string } {
@@ -20,68 +29,100 @@ function getToneAndLabel(status: ConnectionStatus): { tone: Tone; label: string 
 }
 
 export function App() {
-  useThemeMode();
+  const { themeError } = useThemeMode();
 
   const [status, setStatus] = useState<ConnectionStatus>({
     state: 'idle',
     message: 'Loading active tab status…',
   });
+  const [launchDiagnostic, setLaunchDiagnostic] = useState<LaunchDiagnostic | null>(null);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const requestSeqRef = useRef(0);
 
-  const fetchTabStatus = useCallback(async (): Promise<ConnectionStatus> => {
+  const fetchTabStatus = useCallback(async (): Promise<{
+    seq: number;
+    status: ConnectionStatus;
+    launchDiagnostic?: LaunchDiagnostic | null;
+  }> => {
+    const seq = ++requestSeqRef.current;
     try {
       const raw = await browser.runtime.sendMessage({ type: 'PAFA_GET_TAB_STATUS' });
       const parsed = ServiceWorkerResponseSchema.safeParse(raw);
       if (parsed.success && parsed.data.ok && parsed.data.status) {
-        return parsed.data.status;
+        return {
+          seq,
+          status: parsed.data.status,
+          launchDiagnostic: parsed.data.launchDiagnostic,
+        };
       }
       if (parsed.success && !parsed.data.ok) {
         return {
-          state: 'error',
-          reasonCode: parsed.data.code,
-          message: parsed.data.message,
+          seq,
+          status: {
+            state: 'error',
+            reasonCode: parsed.data.code,
+            message: parsed.data.message,
+          },
         };
       }
       return {
-        state: 'error',
-        reasonCode: 'INVALID_PAYLOAD',
-        message: 'Unexpected response format from service worker.',
+        seq,
+        status: {
+          state: 'error',
+          reasonCode: 'INVALID_PAYLOAD',
+          message: 'Unexpected response format from service worker.',
+        },
       };
     } catch (err) {
       return {
-        state: 'error',
-        reasonCode: 'INTERNAL_ERROR',
-        message: err instanceof Error ? err.message : 'Unable to reach extension service worker.',
+        seq,
+        status: {
+          state: 'error',
+          reasonCode: 'INTERNAL_ERROR',
+          message: err instanceof Error ? err.message : 'Unable to reach extension service worker.',
+        },
       };
     }
   }, []);
 
   const refreshStatus = useCallback(async () => {
-    const nextStatus = await fetchTabStatus();
-    setStatus(nextStatus);
+    const result = await fetchTabStatus();
+    if (result.seq === requestSeqRef.current) {
+      setStatus(result.status);
+      if (result.launchDiagnostic !== undefined) {
+        setLaunchDiagnostic(result.launchDiagnostic);
+      }
+    }
   }, [fetchTabStatus]);
 
   useEffect(() => {
     let active = true;
-    void fetchTabStatus().then((nextStatus) => {
-      if (active) {
-        setStatus(nextStatus);
+    void fetchTabStatus().then((result) => {
+      if (active && result.seq === requestSeqRef.current) {
+        setStatus(result.status);
+        if (result.launchDiagnostic !== undefined) {
+          setLaunchDiagnostic(result.launchDiagnostic);
+        }
       }
     });
 
-    const listener = (message: unknown): void => {
-      if (
-        message &&
-        typeof message === 'object' &&
-        'type' in message &&
-        (message as { type?: unknown }).type === 'PAFA_TAB_CONTEXT_CHANGED'
-      ) {
-        void fetchTabStatus().then((nextStatus) => {
-          if (active) {
-            setStatus(nextStatus);
-          }
-        });
+    const listener = (message: unknown, sender: unknown): void => {
+      if (!isTrustedBackgroundSender(sender as SenderContext, browser.runtime.id)) {
+        return;
       }
+      const event = parseBackgroundToUiEvent(message);
+      if (!event) {
+        return;
+      }
+      void fetchTabStatus().then((result) => {
+        if (active && result.seq === requestSeqRef.current) {
+          setStatus(result.status);
+          if (result.launchDiagnostic !== undefined) {
+            setLaunchDiagnostic(result.launchDiagnostic);
+          }
+        }
+      });
     };
 
     browser.runtime.onMessage.addListener(listener);
@@ -92,9 +133,13 @@ export function App() {
   }, [fetchTabStatus]);
 
   const handleCheckConnection = async (): Promise<void> => {
+    const seq = ++requestSeqRef.current;
     setChecking(true);
     try {
       const raw = await browser.runtime.sendMessage({ type: 'PAFA_CHECK_TAB_CONNECTION' });
+      if (seq !== requestSeqRef.current) {
+        return;
+      }
       const parsed = ServiceWorkerResponseSchema.safeParse(raw);
       if (parsed.success && parsed.data.ok && parsed.data.status) {
         setStatus(parsed.data.status);
@@ -112,18 +157,57 @@ export function App() {
         });
       }
     } catch (err) {
+      if (seq !== requestSeqRef.current) {
+        return;
+      }
       setStatus({
         state: 'error',
         reasonCode: 'INTERNAL_ERROR',
         message: err instanceof Error ? err.message : 'Connection check failed.',
       });
     } finally {
-      setChecking(false);
+      if (seq === requestSeqRef.current) {
+        setChecking(false);
+      }
     }
   };
 
   const handleOpenDashboard = async (): Promise<void> => {
-    await browser.runtime.sendMessage({ type: 'PAFA_OPEN_DASHBOARD', route: 'overview' });
+    setDashboardError(null);
+    try {
+      const raw = await browser.runtime.sendMessage({
+        type: 'PAFA_OPEN_DASHBOARD',
+        route: 'overview',
+      });
+      const parsed = ServiceWorkerResponseSchema.safeParse(raw);
+      if (!parsed.success) {
+        setDashboardError(
+          'Dashboard launch returned an unexpected response. Try opening the Dashboard from the extension page or reloading the extension.',
+        );
+        return;
+      }
+      if (!parsed.data.ok) {
+        setDashboardError(
+          parsed.data.recoveryHint
+            ? `${parsed.data.message} ${parsed.data.recoveryHint}`
+            : `${parsed.data.message} Try opening a standard browser window and clicking Dashboard again.`,
+        );
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Service worker could not be reached.';
+      setDashboardError(
+        `Could not open PAFA Dashboard (${detail}). Reload the extension if the background worker was interrupted.`,
+      );
+    }
+  };
+
+  const handleDismissLaunchDiagnostic = async (): Promise<void> => {
+    setLaunchDiagnostic(null);
+    try {
+      await browser.runtime.sendMessage({ type: 'PAFA_DISMISS_LAUNCH_DIAGNOSTIC' });
+    } catch {
+      // Non-fatal: already dismissed in local view
+    }
   };
 
   const { tone, label } = getToneAndLabel(status);
@@ -143,6 +227,36 @@ export function App() {
       </header>
 
       <main className="flex flex-1 flex-col gap-4 p-4">
+        {dashboardError && (
+          <Card>
+            <div role="alert" className="text-xs text-[var(--pafa-error-fg)]">
+              <p className="font-semibold">Dashboard Launch Error</p>
+              <p className="mt-1">{dashboardError}</p>
+            </div>
+          </Card>
+        )}
+
+        {launchDiagnostic && (
+          <Card>
+            <div role="alert" className="space-y-2 text-xs text-[var(--pafa-error-fg)]">
+              <p className="font-semibold">Previous Side Panel Launch Issue</p>
+              <p>{launchDiagnostic.message}</p>
+              <p className="text-[var(--pafa-text-secondary)]">{launchDiagnostic.recoveryHint}</p>
+              <Button variant="ghost" onClick={handleDismissLaunchDiagnostic}>
+                Dismiss Notice
+              </Button>
+            </div>
+          </Card>
+        )}
+
+        {themeError && (
+          <Card>
+            <p role="alert" className="text-xs text-[var(--pafa-error-fg)]">
+              {themeError}
+            </p>
+          </Card>
+        )}
+
         <Card>
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold">Webpage Connection</h2>

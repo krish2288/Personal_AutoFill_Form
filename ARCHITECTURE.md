@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — PAFA Proposed System Architecture
 
-**Status:** Phase 0 Approved (with `OD-001`–`OD-007` refinements) — Phase 1 Implementation Active  
+**Status:** Phase 1.1 Hardened Baseline — Pending Independent Codex Retest & Manual Retail Browser Smoke Verification (2026-12-10)  
 **Target:** Manifest V3 (Google Chrome `minimum_chrome_version: "120"` Primary, Microsoft Edge Secondary)
 
 ---
@@ -48,15 +48,17 @@
 
 ## 3. Component Boundaries & Data Flow
 
-### Phase 1 Implemented Module Map (`src/`)
-- `wxt.config.ts` — WXT configuration (`srcDir: 'src'`, `publicDir: 'src/public'`), Tailwind Vite plugin, MV3 manifest (`minimum_chrome_version: "120"`, `activeTab`, `scripting`, `storage`, `sidePanel`), strict CSP.
-- `src/shared/messages.ts` — Zod contracts for `TrustedUiRequest`, `ContentScriptMessage`, `BackgroundToContentMessage`, `ConnectionStatus`, `PrivacySnapshot`, and `ServiceWorkerResponse`.
-- `src/shared/security.ts` — `classifyMessageSender` (distinguishes `chrome-extension://<ownId>/` trusted UI pages including tabbed Dashboard from untrusted content scripts), Zod parsers, and bounded text sanitization.
-- `src/shared/permissions.ts` — `evaluateUrlScriptability` rejecting missing `activeTab` URLs, browser internal protocols (`chrome:`, `edge:`, `about:`, `file:`, `chrome-extension:`), and extension stores.
-- `src/shared/storage.ts` — `ensureTrustedStorageAccessLevels()` (`TRUSTED_CONTEXTS`), theme preference (`browser.storage.local`), and SW-restart-safe active-tab/challenge tracking (`browser.storage.session`).
-- `src/background/messageRouter.ts` & `src/entrypoints/background.ts` — Stateless MV3 Service Worker, synchronous listener registration, `action.onClicked` -> `sidePanel.open()`, and validated routing.
-- `src/entrypoints/connectivity.ts` — Minimal React-free unlisted script (`defineUnlistedScript`) injected on-demand via `browser.scripting.executeScript` for genuine DOM & round-trip verification.
-- `src/entrypoints/sidepanel/*` & `src/entrypoints/dashboard/*` — React + Tailwind UI surfaces using semantic design tokens (`src/styles/tokens.css`, `src/shared/theme.ts`, `src/components/ui/Primitives.tsx`).
+### Phase 1 / Phase 1.1 Implemented Module Map (`src/`)
+- `wxt.config.ts` — WXT configuration (`srcDir: 'src'`, `publicDir: 'src/public'`), Tailwind Vite plugin, MV3 manifest (`minimum_chrome_version: "120"`, `activeTab`, `scripting`, `storage`, `sidePanel`), strict CSP (`script-src 'self'; object-src 'self';`).
+- `src/shared/messages.ts` — Strict (`.strict()`) Zod contracts for `TrustedUiRequest` (allowlisted `DashboardRoute`), `ContentScriptMessage` (operation-scoped `PAFA_CONTENT_ACK`), `BackgroundToContentMessage` (`PAFA_PING_CONTENT`, `PAFA_PROBE_LIVENESS`), `BackgroundToUiEvent`, `ConnectionStatus` (document-bound `documentId`, `url`, `operationId`), `StorageIsolationStatus`, `LaunchDiagnostic`, `PrivacySnapshot`, and `ServiceWorkerResponse`.
+- `src/shared/security.ts` — `classifyMessageSender` verifying `id`, exact `chrome-extension://<ownId>` authority, `sender.origin`, frame bounds, exact allowlisted entrypoint path (`/sidepanel.html` vs `/dashboard.html`), and top-frame content script `documentId`; `isMessageTypeAuthorizedForRole` & `isTrustedBackgroundSender` helpers.
+- `src/shared/permissions.ts` — `evaluateUrlScriptability` rejecting missing `activeTab` URLs, restricted browser schemes, opaque origins, and exact Chrome Web Store / Edge Add-ons hostnames+paths while permitting ordinary URLs with lookalike prefixes.
+- `src/shared/storage.ts` — Fail-closed, mutex-deduplicated `ensureTrustedStorageAccessLevels()` requiring both `storage.local.setAccessLevel` and `storage.session.setAccessLevel` (`TRUSTED_CONTEXTS`), `assertProtectedStorageReady()` gate, bounded per-operation pending map (`MAX_PENDING_OPERATIONS`), per-tab connection status store, authorized-tab map, launch diagnostics, and theme preference.
+- `src/shared/theme.ts` — SW-routed theme hook (`PAFA_GET_THEME` / `PAFA_SET_THEME`) respecting the fail-closed storage isolation gate plus reactive `storage.onChanged` updates.
+- `src/background/lifecycle.ts` — Testable synchronous `sidePanel.open()` gesture handler recording sanitized `LaunchDiagnostic` on failure (`handleActionClicked`), plus navigation invalidation (`handleTabUpdated` clearing stale document state on `status === 'loading'` / URL change while preserving same-origin `activeTab` record) and tab closure cleanup (`handleTabRemoved`).
+- `src/background/messageRouter.ts` & `src/entrypoints/background.ts` — Stateless MV3 Service Worker routing, operation-scoped `runConnectionCheck` capturing `InjectionResult.documentId` and enforcing deadline + one-time ACK consumption, document liveness probing (`PAFA_PROBE_LIVENESS`) in `computeTabStatus`, and role-enforced UI dispatch.
+- `src/entrypoints/connectivity.ts` — Minimal React-free unlisted script (`defineUnlistedScript`) verifying trusted background sender identity, top-frame execution, challenge expiry, origin match, and liveness probes.
+- `src/entrypoints/sidepanel/*` & `src/entrypoints/dashboard/*` — React + Tailwind UI surfaces using semantic design tokens (`src/styles/tokens.css`, `src/components/ui/Primitives.tsx`), Side Panel request sequencing, trusted-sender notification validation, inline launch/dashboard error alerts, and truthful storage isolation status display.
 - *(Phase 2–5 modules — Encrypted IndexedDB Vault, Résumé Parser, Form Detection Engine, 10-Layer Matching Engine, Filling/Undo Engine — are NOT yet implemented.)*
 
 ```

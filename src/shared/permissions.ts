@@ -1,21 +1,38 @@
 const RESTRICTED_PROTOCOLS = new Set([
   'chrome:',
   'chrome-extension:',
-  'edge:',
-  'about:',
+  'chrome-search:',
+  'chrome-untrusted:',
   'devtools:',
+  'edge:',
+  'extension:',
+  'about:',
   'view-source:',
   'data:',
-  'javascript:',
   'blob:',
   'file:',
+  'javascript:',
+  'moz-extension:',
 ]);
 
-const RESTRICTED_STORE_PREFIXES = [
-  'https://chromewebstore.google.com',
-  'https://chrome.google.com/webstore',
-  'https://microsoftedge.microsoft.com/addons',
-];
+function isRestrictedExtensionStoreUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+
+  if (host === 'chromewebstore.google.com') {
+    return true;
+  }
+  if (host === 'chrome.google.com' && (path === '/webstore' || path.startsWith('/webstore/'))) {
+    return true;
+  }
+  if (
+    host === 'microsoftedge.microsoft.com' &&
+    (path === '/addons' || path.startsWith('/addons/'))
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export interface UrlScriptabilityResult {
   scriptable: boolean;
@@ -64,15 +81,20 @@ export function evaluateUrlScriptability(rawUrl: string | undefined): UrlScripta
     };
   }
 
-  const normalizedHref = parsed.href.toLowerCase();
-  for (const storePrefix of RESTRICTED_STORE_PREFIXES) {
-    if (normalizedHref.startsWith(storePrefix)) {
-      return {
-        scriptable: false,
-        origin: parsed.origin,
-        reason: 'Browser extension store pages are restricted by browser security policy.',
-      };
-    }
+  if (!parsed.hostname || parsed.origin === 'null') {
+    return {
+      scriptable: false,
+      origin: null,
+      reason: 'The active tab URL does not expose a valid origin for extension scripts.',
+    };
+  }
+
+  if (isRestrictedExtensionStoreUrl(parsed)) {
+    return {
+      scriptable: false,
+      origin: parsed.origin,
+      reason: 'Browser extension store pages are restricted by browser security policy.',
+    };
   }
 
   return {

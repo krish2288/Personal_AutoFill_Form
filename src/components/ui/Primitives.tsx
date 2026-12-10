@@ -13,7 +13,7 @@ export function Button({
   ...props
 }: ButtonProps) {
   const base =
-    'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55';
+    'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-55';
   const variants: Record<NonNullable<ButtonProps['variant']>, string> = {
     primary:
       'bg-[var(--pafa-accent)] text-[var(--pafa-accent-fg)] hover:opacity-90 border border-transparent',

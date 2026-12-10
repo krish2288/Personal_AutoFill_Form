@@ -182,7 +182,7 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
       await sidepanel.getByRole('button', { name: 'Check Connection' }).click();
       await expect(sidepanel.getByText('Restricted Page', { exact: true })).toBeVisible();
 
-      // Malformed and forged message rejection
+      // Malformed, forged, and cross-role escalation message rejection (CX-P1-05)
       const rejectedMalformed = await sendExtensionMessage(sidepanel, {
         type: 'PAFA_UNSUPPORTED_OP',
       });
@@ -192,8 +192,38 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
         message: 'Malformed request from extension UI.',
       });
 
+      const rejectedBadRoute = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_OPEN_DASHBOARD',
+        route: '../evil',
+      });
+      expect(rejectedBadRoute).toEqual({
+        ok: false,
+        code: 'INVALID_PAYLOAD',
+        message: 'Malformed request from extension UI.',
+      });
+
+      const rejectedRoleEscalationFromSidepanel = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_GET_PRIVACY_SNAPSHOT',
+      });
+      expect(rejectedRoleEscalationFromSidepanel).toMatchObject({
+        ok: false,
+        code: 'UNAUTHORIZED_SENDER',
+      });
+
+      const dashboardPage = await context.newPage();
+      await dashboardPage.goto(`chrome-extension://${extensionId}/dashboard.html`);
+      const rejectedRoleEscalationFromDashboard = await sendExtensionMessage(dashboardPage, {
+        type: 'PAFA_CHECK_TAB_CONNECTION',
+      });
+      expect(rejectedRoleEscalationFromDashboard).toMatchObject({
+        ok: false,
+        code: 'UNAUTHORIZED_SENDER',
+      });
+      await dashboardPage.close();
+
       const rejectedForgedAck = await sendExtensionMessage(sidepanel, {
         type: 'PAFA_CONTENT_ACK',
+        operationId: '44444444-4444-4444-8444-444444444444',
         nonce: '33333333-3333-4333-8333-333333333333',
         origin: 'https://evil.example',
         title: 'Spoof',
@@ -260,36 +290,150 @@ test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
       });
       const connectedStatus = connectedRes.status as {
         state: string;
-        report: { origin: string; title: string; roundTripVerified: boolean };
+        tabId: number;
+        report: {
+          operationId: string;
+          documentId: string;
+          url: string;
+          origin: string;
+          title: string;
+          roundTripVerified: boolean;
+        };
       };
 
       expect(connectedRes.ok).toBe(true);
       expect(connectedStatus.state).toBe('connected');
       expect(connectedStatus.report.origin).toBe(server.baseUrl);
+      expect(connectedStatus.report.url).toBe(`${server.baseUrl}/form-a`);
+      expect(connectedStatus.report.documentId.length).toBeGreaterThan(0);
+      expect(connectedStatus.report.operationId.length).toBeGreaterThan(0);
       expect(connectedStatus.report.title).toBe('Synthetic Form A');
       expect(connectedStatus.report.roundTripVerified).toBe(true);
+
+      // CX-P1-01: Verify actual extension ISOLATED content-script world cannot read local OR session storage
+      const isolatedStorageProbe = await sidepanel.evaluate(async (tabId) => {
+        const extApi = (
+          globalThis as unknown as {
+            chrome: {
+              scripting: {
+                executeScript: (opts: {
+                  target: { tabId: number };
+                  world: 'ISOLATED';
+                  func: () => Promise<{ localAllowed: boolean; sessionAllowed: boolean }>;
+                }) => Promise<Array<{ result: { localAllowed: boolean; sessionAllowed: boolean } }>>;
+              };
+            };
+          }
+        ).chrome;
+
+        const results = await extApi.scripting.executeScript({
+          target: { tabId },
+          world: 'ISOLATED',
+          func: async () => {
+            const storageApi = (
+              globalThis as unknown as {
+                chrome?: {
+                  storage?: {
+                    local?: { get: (k: null) => Promise<unknown> };
+                    session?: { get: (k: null) => Promise<unknown> };
+                  };
+                };
+              }
+            ).chrome?.storage;
+
+            let localAllowed = false;
+            if (storageApi?.local) {
+              try {
+                await storageApi.local.get(null);
+                localAllowed = true;
+              } catch {
+                localAllowed = false;
+              }
+            }
+
+            let sessionAllowed = false;
+            if (storageApi?.session) {
+              try {
+                await storageApi.session.get(null);
+                sessionAllowed = true;
+              } catch {
+                sessionAllowed = false;
+              }
+            }
+
+            return { localAllowed, sessionAllowed };
+          },
+        });
+        return results[0]?.result;
+      }, connectedStatus.tabId);
+
+      expect(isolatedStorageProbe).toEqual({
+        localAllowed: false,
+        sessionAllowed: false,
+      });
 
       // Verify Side Panel React UI updated live to show the real connected state
       await expect(sidepanel.getByText('Connected', { exact: true })).toBeVisible();
       await expect(sidepanel.getByText('Synthetic Form A')).toBeVisible();
       await expect(sidepanel.getByText('Verified round-trip')).toBeVisible();
 
-      // Navigate webpage to Form B and verify updated document metadata on re-check
+      // CX-P1-04: Navigate webpage same-origin to Form B -> stale connected state MUST invalidate immediately BEFORE re-check
       await webPage.goto(`${server.baseUrl}/form-b`);
       await expect(webPage).toHaveTitle('Synthetic Form B');
       await webPage.bringToFront();
+
+      const invalidatedStatusRes = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_GET_TAB_STATUS',
+      });
+      expect(invalidatedStatusRes.ok).toBe(true);
+      expect((invalidatedStatusRes.status as { state: string }).state).toBe('idle');
+      await expect(sidepanel.getByText('Ready', { exact: true })).toBeVisible();
 
       const secondCheck = await sendExtensionMessage(sidepanel, {
         type: 'PAFA_CHECK_TAB_CONNECTION',
       });
       const secondStatus = secondCheck.status as {
         state: string;
-        report: { title: string };
+        report: { documentId: string; url: string; title: string };
       };
       expect(secondCheck.ok).toBe(true);
       expect(secondStatus.state).toBe('connected');
       expect(secondStatus.report.title).toBe('Synthetic Form B');
+      expect(secondStatus.report.url).toBe(`${server.baseUrl}/form-b`);
+      expect(secondStatus.report.documentId).not.toBe(connectedStatus.report.documentId);
       await expect(sidepanel.getByText('Synthetic Form B')).toBeVisible();
+
+      // CX-P1-04: Closing webPage clears active tab context cleanly
+      await webPage.close();
+      await sidepanel.bringToFront();
+      await expect(sidepanel.getByText('Restricted Page', { exact: true })).toBeVisible();
+
+      // CX-P1-03: Concurrent and rapid connection checks across two tabs isolate state cleanly
+      const tabOne = await context.newPage();
+      await tabOne.goto(`${server.baseUrl}/form-a`);
+      const tabTwo = await context.newPage();
+      await tabTwo.goto(`${server.baseUrl}/form-b`);
+
+      await tabOne.bringToFront();
+      const [rapidFirst, rapidSecond] = await Promise.all([
+        sendExtensionMessage(sidepanel, { type: 'PAFA_CHECK_TAB_CONNECTION' }),
+        sendExtensionMessage(sidepanel, { type: 'PAFA_CHECK_TAB_CONNECTION' }),
+      ]);
+      expect(rapidFirst.ok || rapidSecond.ok).toBe(true);
+      expect(rapidSecond.ok).toBe(true);
+      expect((rapidSecond.status as { state: string }).state).toBe('connected');
+
+      await tabTwo.bringToFront();
+      const tabTwoCheck = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_CHECK_TAB_CONNECTION',
+      });
+      expect(tabTwoCheck.ok).toBe(true);
+      expect((tabTwoCheck.status as { state: string; report: { title: string } }).state).toBe(
+        'connected',
+      );
+      expect(
+        (tabTwoCheck.status as { report: { title: string } }).report.title,
+      ).toBe('Synthetic Form B');
     } finally {
       await context.close();
       await server.close();

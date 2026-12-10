@@ -1,6 +1,10 @@
 import { browser } from 'wxt/browser';
 import { BackgroundToContentMessageSchema } from '../shared/messages';
-import { sanitizeDocumentText } from '../shared/security';
+import {
+  isTrustedBackgroundSender,
+  sanitizeDocumentText,
+  type SenderContext,
+} from '../shared/security';
 
 const LISTENER_GUARD = Symbol.for('pafa.phase1.connectivity.listener');
 
@@ -12,7 +16,7 @@ export default defineUnlistedScript(() => {
   globalStore[LISTENER_GUARD] = true;
 
   browser.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
-    if (sender.id !== browser.runtime.id) {
+    if (!isTrustedBackgroundSender(sender as SenderContext, browser.runtime.id)) {
       return undefined;
     }
 
@@ -21,8 +25,28 @@ export default defineUnlistedScript(() => {
       return undefined;
     }
 
-    const { nonce, expectedOrigin } = parsed.data;
+    if (window !== window.top) {
+      sendResponse({ ok: false, reason: 'Subframe connectivity execution is disabled.' });
+      return undefined;
+    }
+
+    if (parsed.data.type === 'PAFA_PROBE_LIVENESS') {
+      sendResponse({
+        alive: true,
+        expectedDocumentId: parsed.data.expectedDocumentId,
+        origin: window.location.origin,
+        url: window.location.href,
+      });
+      return undefined;
+    }
+
+    const { operationId, nonce, expectedOrigin, expiresAt } = parsed.data;
     const currentOrigin = window.location.origin;
+
+    if (Date.now() > expiresAt) {
+      sendResponse({ ok: false, reason: 'Connectivity challenge expired before execution.' });
+      return undefined;
+    }
 
     if (currentOrigin !== expectedOrigin) {
       sendResponse({ ok: false, reason: 'Origin mismatch during connectivity check.' });
@@ -37,15 +61,22 @@ export default defineUnlistedScript(() => {
       try {
         const ackResponse = await browser.runtime.sendMessage({
           type: 'PAFA_CONTENT_ACK',
+          operationId,
           nonce,
           origin: currentOrigin,
           title,
           readyState,
           visibilityState,
         });
-        sendResponse({
-          ok: Boolean(ackResponse && typeof ackResponse === 'object' && 'ok' in ackResponse && ackResponse.ok),
-        });
+        const accepted = Boolean(
+          ackResponse &&
+            typeof ackResponse === 'object' &&
+            'ok' in ackResponse &&
+            ackResponse.ok === true &&
+            'accepted' in ackResponse &&
+            ackResponse.accepted === true,
+        );
+        sendResponse({ ok: accepted, operationId });
       } catch (err) {
         sendResponse({
           ok: false,

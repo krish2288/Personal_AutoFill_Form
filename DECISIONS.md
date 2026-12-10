@@ -1,6 +1,8 @@
 # DECISIONS.md — Architecture Decision Records & Resolved Owner Decisions
 
-**Status:** Phase 0 Approved — Owner Decisions `OD-001`–`OD-007` Resolved (2026-12-10)
+**Status:** Phase 0 Approved (`OD-001`–`OD-007`) + Phase 1.1 Security Hardening ADRs Recorded (2026-12-10)
+
+Phase 1 independent review returned **CHANGES REQUIRED** (`CX-P1-01`–`CX-P1-07`). Remediation ADRs (`ADR-009`–`ADR-011`) below align implementation and Phase 2 vault specifications prior to independent Codex retest. Reference: [PHASE_1_CODEX_REVIEW.md](docs/reviews/PHASE_1_CODEX_REVIEW.md) and [PHASE_1_1_REPAIR_REPORT.md](docs/reviews/PHASE_1_1_REPAIR_REPORT.md).
 
 ---
 
@@ -43,6 +45,20 @@
 - **Status:** Implemented & Verified
 - **Choice:** Use WXT `defineUnlistedScript` (`src/entrypoints/connectivity.ts` -> `/connectivity.js`) injected via `browser.scripting.executeScript` instead of `defineContentScript({ registration: 'runtime' })`, and configure `publicDir: 'src/public'` in `wxt.config.ts`.
 - **Rationale:** WXT's `registration: 'runtime'` automatically adds `matches` to `host_permissions`, which would violate Phase 1's strict no-host-permissions policy. Setting `publicDir: 'src/public'` is required in WXT v0.20+ when `srcDir: 'src'` is used so manifest icons copy to build output.
+
+### `ADR-009`: Fail-Closed `TRUSTED_CONTEXTS` Storage Gate (`CX-P1-01`, Phase 1.1)
+- **Status:** Implemented (Pending Independent Retest)
+- **Choice:** `ensureTrustedStorageAccessLevels()` MUST verify both `storage.local.setAccessLevel` and `storage.session.setAccessLevel` exist and resolve cleanly via a single deduplicated in-flight promise (`uninitialized | enforced | unavailable | failed`). All protected storage helpers and message handlers gate on `enforced` (`assertProtectedStorageReady()` / `STORAGE_ISOLATION_FAILED`), never caching stale `true` on error.
+- **Rationale:** Missing or partial `setAccessLevel` enforcement in MV3 leaves `storage.local` readable from extension content scripts (`TRUSTED_AND_UNTRUSTED_CONTEXTS` default). Failing closed ensures future vault and session operations never run without verified storage isolation.
+
+### `ADR-010`: Document-Bound (`documentId`), Operation-Scoped Handshake & Strict Role Authorization (`CX-P1-02`–`CX-P1-05`, Phase 1.1)
+- **Status:** Implemented (Pending Independent Retest)
+- **Choice:** Retain the real `tabs.sendMessage` + `PAFA_CONTENT_ACK` runtime round-trip while binding each check to a unique `operationId`, `nonce`, `tabId`, `frameId: 0`, `InjectionResult.documentId`, `expectedOrigin`, and explicit `expiresAt` deadline. Target `tabs.sendMessage` with `{ frameId: 0, documentId }`, serialize per-tab/session updates via mutex with bounded history (`MAX_PENDING_OPERATIONS = 24`), invalidate document connectivity on `tabs.onUpdated` (`status === 'loading'` or URL change) and `PAFA_PROBE_LIVENESS`, and enforce role-based message allowlists between `/sidepanel.html`, `/dashboard.html`, and top-frame content scripts.
+- **Rationale:** Preserves true end-to-end runtime messaging verification while closing challenge-sharing races, cross-document/same-origin stale state, and extension-path privilege escalation within `minimum_chrome_version: "120"` (`documentId` Chrome 106+).
+
+### `ADR-011`: Phase 2 Vault Key-Hierarchy, AAD & Session Lifecycle Refinements (`SECURITY.md`, Phase 1.1 Spec)
+- **Status:** Specified for Phase 2 Gate (Not Yet Implemented)
+- **Choice:** Require NFKC Unicode normalization + UTF-8 passphrase encoding, `PBKDF2-SHA256` (`>= 600,000` iterations, 32-byte salt, `kdfParamsVersion: 1`), two-tier `KEK -> DEK` separation wrapped with `AES-256-GCM` + header AAD, unique 12-byte random IVs + canonical record AAD (`storeName|recordId|recordSchemaVersion|dekId`), authoritative `expiresAt` clock checks across SW restarts inside `chrome.storage.session` (with Phase 2 permission review before adding `'alarms'`), cross-window lock synchronization, and atomic single-transaction IndexedDB mutations for passphrase changes, backups, and migrations.
 
 ---
 
