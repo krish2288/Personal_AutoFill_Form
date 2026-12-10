@@ -48,6 +48,17 @@
 
 ## 3. Component Boundaries & Data Flow
 
+### Phase 1 Implemented Module Map (`src/`)
+- `wxt.config.ts` — WXT configuration (`srcDir: 'src'`, `publicDir: 'src/public'`), Tailwind Vite plugin, MV3 manifest (`minimum_chrome_version: "120"`, `activeTab`, `scripting`, `storage`, `sidePanel`), strict CSP.
+- `src/shared/messages.ts` — Zod contracts for `TrustedUiRequest`, `ContentScriptMessage`, `BackgroundToContentMessage`, `ConnectionStatus`, `PrivacySnapshot`, and `ServiceWorkerResponse`.
+- `src/shared/security.ts` — `classifyMessageSender` (distinguishes `chrome-extension://<ownId>/` trusted UI pages including tabbed Dashboard from untrusted content scripts), Zod parsers, and bounded text sanitization.
+- `src/shared/permissions.ts` — `evaluateUrlScriptability` rejecting missing `activeTab` URLs, browser internal protocols (`chrome:`, `edge:`, `about:`, `file:`, `chrome-extension:`), and extension stores.
+- `src/shared/storage.ts` — `ensureTrustedStorageAccessLevels()` (`TRUSTED_CONTEXTS`), theme preference (`browser.storage.local`), and SW-restart-safe active-tab/challenge tracking (`browser.storage.session`).
+- `src/background/messageRouter.ts` & `src/entrypoints/background.ts` — Stateless MV3 Service Worker, synchronous listener registration, `action.onClicked` -> `sidePanel.open()`, and validated routing.
+- `src/entrypoints/connectivity.ts` — Minimal React-free unlisted script (`defineUnlistedScript`) injected on-demand via `browser.scripting.executeScript` for genuine DOM & round-trip verification.
+- `src/entrypoints/sidepanel/*` & `src/entrypoints/dashboard/*` — React + Tailwind UI surfaces using semantic design tokens (`src/styles/tokens.css`, `src/shared/theme.ts`, `src/components/ui/Primitives.tsx`).
+- *(Phase 2–5 modules — Encrypted IndexedDB Vault, Résumé Parser, Form Detection Engine, 10-Layer Matching Engine, Filling/Undo Engine — are NOT yet implemented.)*
+
 ```
 +-----------------------------------------------------------------------+
 |                       UNTRUSTED HOST WEB PAGE                         |

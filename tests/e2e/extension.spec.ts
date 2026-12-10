@@ -1,0 +1,299 @@
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import AxeBuilder from '@axe-core/playwright';
+import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
+
+const EXTENSION_PATH = path.resolve(process.cwd(), '.output', 'chrome-mv3');
+
+async function startLocalTestServer(): Promise<{
+  baseUrl: string;
+  close: () => Promise<void>;
+}> {
+  const server = http.createServer((req, res) => {
+    const reqPath = req.url ?? '/';
+    if (reqPath === '/form-b') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        '<!doctype html><html lang="en"><head><title>Synthetic Form B</title></head><body><h1>Form B</h1></body></html>',
+      );
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(
+      '<!doctype html><html lang="en"><head><title>Synthetic Form A</title></head><body><h1>Form A</h1><form><label for="n">Name</label><input id="n" type="text" /></form></body></html>',
+    );
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Failed to bind local test HTTP server.');
+  }
+
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
+
+async function launchExtensionContext(extPath = EXTENSION_PATH): Promise<{
+  context: BrowserContext;
+  extensionId: string;
+}> {
+  const context = await chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    headless: true,
+    args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
+  });
+
+  let [serviceWorker] = context.serviceWorkers();
+  if (!serviceWorker) {
+    serviceWorker = await context.waitForEvent('serviceworker', { timeout: 15_000 });
+  }
+  const extensionId = serviceWorker.url().split('/')[2];
+  if (!extensionId) {
+    await context.close();
+    throw new Error('Could not resolve extension ID from service worker URL.');
+  }
+  return { context, extensionId };
+}
+
+async function sendExtensionMessage(
+  page: Page,
+  payload: unknown,
+): Promise<Record<string, unknown>> {
+  return await page.evaluate(async (msg) => {
+    const extApi = (
+      globalThis as unknown as {
+        chrome: { runtime: { sendMessage: (m: unknown) => Promise<Record<string, unknown>> } };
+      }
+    ).chrome;
+    return await extApi.runtime.sendMessage(msg);
+  }, payload);
+}
+
+test.describe('PAFA Phase 1 MV3 Extension E2E', () => {
+  test('generated manifest enforces Phase 1 least-privilege policy', async () => {
+    const raw = await fs.readFile(path.join(EXTENSION_PATH, 'manifest.json'), 'utf8');
+    const manifest = JSON.parse(raw) as Record<string, unknown>;
+
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.name).toBe('Personal Auto Fill Assistance');
+    expect(manifest.short_name).toBe('PAFA');
+    expect(manifest.minimum_chrome_version).toBe('120');
+    expect(manifest.permissions).toEqual(['activeTab', 'scripting', 'storage', 'sidePanel']);
+    expect(manifest.host_permissions).toBeUndefined();
+    expect(manifest.optional_host_permissions).toBeUndefined();
+    expect(manifest.content_scripts).toBeUndefined();
+    expect((manifest.action as Record<string, unknown>)?.default_popup).toBeUndefined();
+    expect((manifest.side_panel as Record<string, unknown>)?.default_path).toBe('sidepanel.html');
+    expect(
+      (manifest.content_security_policy as Record<string, string>)?.extension_pages,
+    ).not.toContain('unsafe-eval');
+
+    const icons = manifest.icons as Record<string, string>;
+    for (const relPath of Object.values(icons)) {
+      const stat = await fs.stat(path.join(EXTENSION_PATH, relPath));
+      expect(stat.size).toBeGreaterThan(0);
+    }
+  });
+
+  test('dashboard loads, navigates all sections, persists settings, and passes axe-core', async () => {
+    const { context, extensionId } = await launchExtensionContext();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      const page = await context.newPage();
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(msg.text());
+      });
+      page.on('pageerror', (err) => pageErrors.push(err.message));
+
+      await page.goto(`chrome-extension://${extensionId}/dashboard.html`);
+      await expect(page.getByRole('heading', { name: 'PAFA Foundation Overview' })).toBeVisible();
+
+      const overviewAxe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+      expect(overviewAxe.violations).toEqual([]);
+
+      for (const label of ['Profiles', 'Résumé Management', 'Answer Bank', 'History']) {
+        await page.getByRole('button', { name: new RegExp(label) }).click();
+        await expect(page.getByText(/Not Yet Implemented/i)).toBeVisible();
+      }
+
+      await page.getByRole('button', { name: 'Privacy & Security' }).click();
+      await expect(page.getByRole('heading', { name: 'Privacy & Security' })).toBeVisible();
+      await expect(page.getByText('activeTab, scripting, sidePanel, storage')).toBeVisible();
+      await expect(page.getByText(/TRUSTED_CONTEXTS/)).toBeVisible();
+      const privacyAxe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+      expect(privacyAxe.violations).toEqual([]);
+
+      await page.getByRole('button', { name: 'Settings' }).click();
+      await page.getByRole('button', { name: 'Dark' }).click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      const settingsAxe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+      expect(settingsAxe.violations).toEqual([]);
+
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+      await page.keyboard.press('Tab');
+      await expect(page.getByRole('link', { name: 'Skip to main content' })).toBeFocused();
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('sidepanel renders cleanly, passes axe-core, handles restricted pages and rejects malformed messages', async () => {
+    const server = await startLocalTestServer();
+    const { context, extensionId } = await launchExtensionContext();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    try {
+      const sidepanel = await context.newPage();
+      sidepanel.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(msg.text());
+      });
+      sidepanel.on('pageerror', (err) => pageErrors.push(err.message));
+
+      await sidepanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+      await expect(sidepanel.getByRole('heading', { name: 'PAFA' })).toBeVisible();
+      await expect(sidepanel.getByRole('button', { name: 'Check Connection' })).toBeVisible();
+
+      const sidepanelAxe = await new AxeBuilder({ page: sidepanel })
+        .withTags(['wcag2a', 'wcag2aa'])
+        .analyze();
+      expect(sidepanelAxe.violations).toEqual([]);
+
+      // Active tab is sidepanel (chrome-extension://) -> Restricted Page
+      await sidepanel.getByRole('button', { name: 'Check Connection' }).click();
+      await expect(sidepanel.getByText('Restricted Page', { exact: true })).toBeVisible();
+
+      // Malformed and forged message rejection
+      const rejectedMalformed = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_UNSUPPORTED_OP',
+      });
+      expect(rejectedMalformed).toEqual({
+        ok: false,
+        code: 'INVALID_PAYLOAD',
+        message: 'Malformed request from extension UI.',
+      });
+
+      const rejectedForgedAck = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_CONTENT_ACK',
+        nonce: '33333333-3333-4333-8333-333333333333',
+        origin: 'https://evil.example',
+        title: 'Spoof',
+        readyState: 'complete',
+        visibilityState: 'visible',
+      });
+      expect(rejectedForgedAck).toEqual({
+        ok: false,
+        code: 'INVALID_PAYLOAD',
+        message: 'Malformed request from extension UI.',
+      });
+
+      // Open HTTP page without toolbar gesture -> activeTab must NOT be bypassed
+      const webPage = await context.newPage();
+      await webPage.goto(`${server.baseUrl}/form-a`);
+      await expect(webPage).toHaveTitle('Synthetic Form A');
+
+      const pageHasChromeStorage = await webPage.evaluate(() => {
+        return (
+          typeof (globalThis as { chrome?: { storage?: unknown } }).chrome?.storage !== 'undefined'
+        );
+      });
+      expect(pageHasChromeStorage).toBe(false);
+
+      await webPage.bringToFront();
+      const ungrantedResult = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_CHECK_TAB_CONNECTION',
+      });
+      expect(ungrantedResult.ok).toBe(true);
+      expect((ungrantedResult.status as { state: string }).state).toBe('needs_gesture');
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      await server.close();
+    }
+  });
+
+  test('executes real content-script injection and round-trip handshake on authorized local origin', async () => {
+    // Ephemeral test-only manifest copy scoping host_permissions solely to 127.0.0.1
+    // because Playwright cannot click Chrome's native toolbar icon to grant activeTab.
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pafa-e2e-'));
+    await fs.cp(EXTENSION_PATH, tmpDir, { recursive: true });
+    const manifestPath = path.join(tmpDir, 'manifest.json');
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+    manifest.host_permissions = ['http://127.0.0.1/*'];
+    await fs.writeFile(manifestPath, JSON.stringify(manifest), 'utf8');
+
+    const server = await startLocalTestServer();
+    const { context, extensionId } = await launchExtensionContext(tmpDir);
+
+    try {
+      const sidepanel = await context.newPage();
+      await sidepanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+
+      const webPage = await context.newPage();
+      await webPage.goto(`${server.baseUrl}/form-a`);
+      await expect(webPage).toHaveTitle('Synthetic Form A');
+      await webPage.bringToFront();
+
+      const connectedRes = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_CHECK_TAB_CONNECTION',
+      });
+      const connectedStatus = connectedRes.status as {
+        state: string;
+        report: { origin: string; title: string; roundTripVerified: boolean };
+      };
+
+      expect(connectedRes.ok).toBe(true);
+      expect(connectedStatus.state).toBe('connected');
+      expect(connectedStatus.report.origin).toBe(server.baseUrl);
+      expect(connectedStatus.report.title).toBe('Synthetic Form A');
+      expect(connectedStatus.report.roundTripVerified).toBe(true);
+
+      // Verify Side Panel React UI updated live to show the real connected state
+      await expect(sidepanel.getByText('Connected', { exact: true })).toBeVisible();
+      await expect(sidepanel.getByText('Synthetic Form A')).toBeVisible();
+      await expect(sidepanel.getByText('Verified round-trip')).toBeVisible();
+
+      // Navigate webpage to Form B and verify updated document metadata on re-check
+      await webPage.goto(`${server.baseUrl}/form-b`);
+      await expect(webPage).toHaveTitle('Synthetic Form B');
+      await webPage.bringToFront();
+
+      const secondCheck = await sendExtensionMessage(sidepanel, {
+        type: 'PAFA_CHECK_TAB_CONNECTION',
+      });
+      const secondStatus = secondCheck.status as {
+        state: string;
+        report: { title: string };
+      };
+      expect(secondCheck.ok).toBe(true);
+      expect(secondStatus.state).toBe('connected');
+      expect(secondStatus.report.title).toBe('Synthetic Form B');
+      await expect(sidepanel.getByText('Synthetic Form B')).toBeVisible();
+    } finally {
+      await context.close();
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

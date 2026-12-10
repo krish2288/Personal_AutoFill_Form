@@ -39,6 +39,11 @@
 - **Status:** Approved (`OD-007`)
 - **Choice:** Set `minimum_chrome_version: "120"` in MV3 manifest; support Chrome and Edge Chromium builds; feature-detect newer Chrome APIs (`LanguageModel`, Chrome 133+ `permissions.addHostAccessRequest`) with documented fallbacks. Distinguish declared minimum (`120`) from actually tested browser versions.
 
+### `ADR-008`: Unlisted On-Demand Content Script & Explicit `publicDir` (Phase 1 Refinement)
+- **Status:** Implemented & Verified
+- **Choice:** Use WXT `defineUnlistedScript` (`src/entrypoints/connectivity.ts` -> `/connectivity.js`) injected via `browser.scripting.executeScript` instead of `defineContentScript({ registration: 'runtime' })`, and configure `publicDir: 'src/public'` in `wxt.config.ts`.
+- **Rationale:** WXT's `registration: 'runtime'` automatically adds `matches` to `host_permissions`, which would violate Phase 1's strict no-host-permissions policy. Setting `publicDir: 'src/public'` is required in WXT v0.20+ when `srcDir: 'src'` is used so manifest icons copy to build output.
+
 ---
 
 ## Part B: Resolved Project Owner Decisions (`OD-001`–`OD-007`)

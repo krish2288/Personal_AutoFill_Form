@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --pafa-bg-canvas-light: #f8fafc;
+  --pafa-bg-canvas-dark: #0b1120;
+  --pafa-bg-surface-light: #ffffff;
+  --pafa-bg-surface-dark: #111827;
+  --pafa-bg-subtle-light: #f1f5f9;
+  --pafa-bg-subtle-dark: #1e293b;
+
+  --pafa-text-primary-light: #0f172a;
+  --pafa-text-primary-dark: #f8fafc;
+  --pafa-text-secondary-light: #475569;
+  --pafa-text-secondary-dark: #cbd5e1;
+
+  --pafa-border-light: #cbd5e1;
+  --pafa-border-dark: #334155;
+
+  --pafa-accent-light: #3730a3;
+  --pafa-accent-dark: #818cf8;
+  --pafa-accent-fg-light: #ffffff;
+  --pafa-accent-fg-dark: #0b1120;
+
+  --pafa-success-bg-light: #ecfdf5;
+  --pafa-success-bg-dark: #064e3b;
+  --pafa-success-fg-light: #065f46;
+  --pafa-success-fg-dark: #a7f3d0;
+
+  --pafa-warn-bg-light: #fffbeb;
+  --pafa-warn-bg-dark: #451a03;
+  --pafa-warn-fg-light: #92400e;
+  --pafa-warn-fg-dark: #fde68a;
+
+  --pafa-error-bg-light: #fef2f2;
+  --pafa-error-bg-dark: #450a0a;
+  --pafa-error-fg-light: #991b1b;
+  --pafa-error-fg-dark: #fecaca;
+
+  /* Default light tokens + Chrome 120 @media fallback */
+  --pafa-bg-canvas: var(--pafa-bg-canvas-light);
+  --pafa-bg-surface: var(--pafa-bg-surface-light);
+  --pafa-bg-subtle: var(--pafa-bg-subtle-light);
+  --pafa-text-primary: var(--pafa-text-primary-light);
+  --pafa-text-secondary: var(--pafa-text-secondary-light);
+  --pafa-border: var(--pafa-border-light);
+  --pafa-accent: var(--pafa-accent-light);
+  --pafa-accent-fg: var(--pafa-accent-fg-light);
+  --pafa-success-bg: var(--pafa-success-bg-light);
+  --pafa-success-fg: var(--pafa-success-fg-light);
+  --pafa-warn-bg: var(--pafa-warn-bg-light);
+  --pafa-warn-fg: var(--pafa-warn-fg-light);
+  --pafa-error-bg: var(--pafa-error-bg-light);
+  --pafa-error-fg: var(--pafa-error-fg-light);
+
+  --pafa-focus-ring: #4f46e5;
+
+  @media (prefers-color-scheme: dark) {
+    --pafa-bg-canvas: var(--pafa-bg-canvas-dark);
+    --pafa-bg-surface: var(--pafa-bg-surface-dark);
+    --pafa-bg-subtle: var(--pafa-bg-subtle-dark);
+    --pafa-text-primary: var(--pafa-text-primary-dark);
+    --pafa-text-secondary: var(--pafa-text-secondary-dark);
+    --pafa-border: var(--pafa-border-dark);
+    --pafa-accent: var(--pafa-accent-dark);
+    --pafa-accent-fg: var(--pafa-accent-fg-dark);
+    --pafa-success-bg: var(--pafa-success-bg-dark);
+    --pafa-success-fg: var(--pafa-success-fg-dark);
+    --pafa-warn-bg: var(--pafa-warn-bg-dark);
+    --pafa-warn-fg: var(--pafa-warn-fg-dark);
+    --pafa-error-bg: var(--pafa-error-bg-dark);
+    --pafa-error-fg: var(--pafa-error-fg-dark);
+    --pafa-focus-ring: #a5b4fc;
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --pafa-bg-canvas: light-dark(var(--pafa-bg-canvas-light), var(--pafa-bg-canvas-dark));
+    --pafa-bg-surface: light-dark(var(--pafa-bg-surface-light), var(--pafa-bg-surface-dark));
+    --pafa-bg-subtle: light-dark(var(--pafa-bg-subtle-light), var(--pafa-bg-subtle-dark));
+    --pafa-text-primary: light-dark(var(--pafa-text-primary-light), var(--pafa-text-primary-dark));
+    --pafa-text-secondary: light-dark(var(--pafa-text-secondary-light), var(--pafa-text-secondary-dark));
+    --pafa-border: light-dark(var(--pafa-border-light), var(--pafa-border-dark));
+    --pafa-accent: light-dark(var(--pafa-accent-light), var(--pafa-accent-dark));
+    --pafa-accent-fg: light-dark(var(--pafa-accent-fg-light), var(--pafa-accent-fg-dark));
+    --pafa-success-bg: light-dark(var(--pafa-success-bg-light), var(--pafa-success-bg-dark));
+    --pafa-success-fg: light-dark(var(--pafa-success-fg-light), var(--pafa-success-fg-dark));
+    --pafa-warn-bg: light-dark(var(--pafa-warn-bg-light), var(--pafa-warn-bg-dark));
+    --pafa-warn-fg: light-dark(var(--pafa-warn-fg-light), var(--pafa-warn-fg-dark));
+    --pafa-error-bg: light-dark(var(--pafa-error-bg-light), var(--pafa-error-bg-dark));
+    --pafa-error-fg: light-dark(var(--pafa-error-fg-light), var(--pafa-error-fg-dark));
+  }
+}
+
+:root[data-theme='light'],
+:root:has(> head > meta[name='color-scheme'][content='light']) {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'],
+:root:has(> head > meta[name='color-scheme'][content='dark']) {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background-color: var(--pafa-bg-canvas);
+  color: var(--pafa-text-primary);
+  font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.5;
+}
+
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--pafa-focus-ring);
+  outline-offset: 2px;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
