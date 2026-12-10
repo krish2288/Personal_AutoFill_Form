@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Extension build & framework artifacts
+.wxt/
+.output/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Packaged extension secrets & artifacts
+*.pem
+*.crx
+*.zip
+*.xpi
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# Test, Playwright & debugging artifacts
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+.playwright-mcp/
+*.log
+
+# Private user data & exports (never commit real user profiles or resumes)
+*.pafa-backup
+*.pafa.json
+user-data/
+private-fixtures/
+*.pdf
+*.docx
+!tests/fixtures/synthetic/*.pdf
+!tests/fixtures/synthetic/*.docx
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
