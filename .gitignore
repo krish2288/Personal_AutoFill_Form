@@ -51,7 +51,7 @@ Desktop.ini
 *.swp
 *.swo
 
-# Internal project planning, multi-agent workflow & review docs (kept locally only)
+# Local working notes & docs
 /AGENTS.md
 /ARCHITECTURE.md
 /BUG_REPORT.md

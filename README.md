@@ -1,6 +1,6 @@
 # Personal Auto Fill Assistance (PAFA)
 
-**Status:** Phase 1.3 (`CX-P1-09`–`CX-P1-11` production authorization & window-binding repairs) implemented and verified locally (`50/50` unit tests, `7/7` Playwright E2E tests, clean Chrome & Edge MV3 builds). Manual retail Chrome/Edge native toolbar smoke verification and independent review remain required before Phase 2.
+**Status:** Phase 1 foundation (MV3 extension core, window-scoped Side Panel authorization sync, least-privilege permissions, and UI shell) implemented and tested locally (`50/50` unit tests, `7/7` Playwright E2E tests, clean Chrome & Edge MV3 builds). Manual retail Chrome/Edge toolbar smoke verification is pending before starting Phase 2.
 
 PAFA is a local-first, privacy-focused **Manifest V3** browser extension for **Google Chrome** (primary, `minimum_chrome_version: "120"`) and **Microsoft Edge** (secondary). Its goal is to help users accurately fill diverse online forms using locally stored profiles, locally parsed résumés, and a structured Answer Bank—without inventing information, hiding confidence evidence, requiring paid AI services, or auto-submitting forms.
 
@@ -111,8 +111,4 @@ Automated Playwright runs cannot click native browser-chrome toolbar icons (`MAN
 - **Phase 2:** Encrypted local vault (`Web Crypto AES-256-GCM` + `PBKDF2-SHA256`), Multi-Profile CRUD, Answer Bank, and local PDF (`PDF.js`) / DOCX (`Mammoth.js`) résumé import with explicit review staging.
 - **Phase 3:** Form detection engine (standard controls, ARIA/custom controls, open Shadow DOM, dynamic/multi-step forms).
 - **Phase 4–5:** Multi-layer local matching engine, evidence-based confidence scoring, controlled correction learning, reliable field filling/verification, and undo support.
-- **Phase 6–9:** Complete UI workflows, independent code & security review, compatibility/accessibility/performance hardening, and release packaging.
-
----
-
-> **Repository Note:** Internal multi-agent coordination, review, audit, and scratch planning documents (`AGENTS.md`, `ARCHITECTURE.md`, `BUG_REPORT.md`, `DECISIONS.md`, `PLAN.md`, `PROGRESS.md`, `REQUIREMENTS.md`, `RESEARCH.md`, `SECURITY.md`, `TEST_REPORT.md`, and `docs/`) are excluded via `.gitignore` and maintained locally outside Git tracking so the repository contains runnable source code, tests, build configs, and this `README.md`.
+- **Phase 6–9:** Complete UI workflows, code & security audit, compatibility/accessibility/performance hardening, and release packaging.
